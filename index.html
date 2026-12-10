@@ -614,7 +614,9 @@ let useCustomTime = false;
 let customDate = '';
 let customTime = '';
 
-function getRealNow() { return new Date(); }
+// Karlovy Vary wall-clock time, whatever zone the device is set to. "Jindy" values are
+// taken as typed (they already mean local KV time).
+function getRealNow() { return window.MHDTimetable.pragueTime(); }
 function getNow() {
   if (useCustomTime && customDate && customTime) return new Date(customDate + 'T' + customTime);
   return getRealNow();
@@ -1635,7 +1637,7 @@ function renderSettings() {
   // meta.generated is "YYYY-MM-DD" in older data and a full ISO datetime since schema 2.
   const rawGenerated = NET && NET.meta && NET.meta.generated;
   const generated = !rawGenerated ? '…'
-    : formatDataDate(rawGenerated.length > 10 ? toDataDate(new Date(rawGenerated)) : rawGenerated.replace(/-/g, ''));
+    : formatDataDate(rawGenerated.length > 10 ? toDataDate(window.MHDTimetable.pragueTime(new Date(rawGenerated))) : rawGenerated.replace(/-/g, ''));
   const validUntil = NET ? window.MHDTimetable.dataRange(NET).validUntil : null;
   html += `<div class="settings-section"><div class="settings-title">Verze dat</div>`;
   html += `<div style="padding:14px;font-size:0.8rem;color:var(--text2);line-height:1.7">`;

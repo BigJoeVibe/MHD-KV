@@ -30,6 +30,19 @@ function addDays(dateStr, days) {
   return `${dt.getFullYear()}${mm}${dd}`;
 }
 
+const PRAGUE_CLOCK = new Intl.DateTimeFormat("cs-CZ", {
+  timeZone: "Europe/Prague", hourCycle: "h23",
+  year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric",
+});
+
+// A Date whose LOCAL fields (getDate, getHours, ...) show the Europe/Prague wall clock of
+// `instant`, so the app works in Karlovy Vary time whatever zone the device is set to.
+function pragueTime(instant = new Date()) {
+  const p = {};
+  for (const { type, value } of PRAGUE_CLOCK.formatToParts(instant)) p[type] = Number(value);
+  return new Date(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+}
+
 // Memoized per network object: one board card asks for the same date thousands of
 // times. Callers must treat the returned Set as READ-ONLY.
 const activeServicesCache = new WeakMap(); // net -> Map(dateStr -> Set)
@@ -229,7 +242,7 @@ function nextDepartures(net, stopIdOrName, dateStr, nowMin, opts = {}) {
 const MHDTimetable = {
   isServiceActive, activeServicesOn, patternDeparturesOn, nextDepartures,
   resolveStopIds, boardDepartures, matchStopNames, normalizeName, normalizeLoose,
-  addDays, tripCountOn, dataRange, referenceDate, dateCoverage
+  addDays, tripCountOn, dataRange, referenceDate, dateCoverage, pragueTime
 };
 
 if (typeof module !== "undefined" && module.exports) module.exports = MHDTimetable;
