@@ -21,6 +21,15 @@ function isServiceActive(service, dateStr) {
   return service.d[dow] === 1;
 }
 
+const DAY_MIN = 1440;
+
+function addDays(dateStr, days) {
+  const dt = new Date(Number(dateStr.slice(0, 4)), Number(dateStr.slice(4, 6)) - 1, Number(dateStr.slice(6, 8)) + days);
+  const mm = String(dt.getMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getDate()).padStart(2, "0");
+  return `${dt.getFullYear()}${mm}${dd}`;
+}
+
 // Memoized per network object: one board card asks for the same date thousands of
 // times. Callers must treat the returned Set as READ-ONLY.
 const activeServicesCache = new WeakMap(); // net -> Map(dateStr -> Set)
@@ -130,7 +139,8 @@ function nextDepartures(net, stopIdOrName, dateStr, nowMin, opts = {}) {
   const results = [];
   if (!stopId) return results;
 
-  const active = activeServicesOn(net, dateStr);
+  const activeToday = activeServicesOn(net, dateStr);
+  const activeTomorrow = nowMin >= 1080 ? activeServicesOn(net, addDays(dateStr, 1)) : null;
 
   for (const patternId in net.patterns) {
     const pattern = net.patterns[patternId];
@@ -140,14 +150,19 @@ function nextDepartures(net, stopIdOrName, dateStr, nowMin, opts = {}) {
     const trips = net.trips[patternId] || [];
     for (const trip of trips) {
       const [startMin, serviceId, tripOffs] = trip;
-      if (!active.has(serviceId)) continue;
       // Pozor: ~45 % spoju ma vlastni "offs" (spicka/sedlo se lisi od sablony
       // patternu) — 3. prvek tripu. Kdyz chybi, pouzit sablonu pattern.off.
       const offset = (tripOffs || pattern.off)[stopIndex];
       let depMin = startMin + offset;
       // Noční přesah (linka 51 a pod.) — konvence z CLAUDE.md getUpcomingDepartures:
       // kolem půlnoci se pozdní odjezd počítá vůči "dnešku" i po přechodu do dalšího dne.
-      if (nowMin >= 1080 && depMin < 420) depMin += 1440;
+      // A trip shifted to the next day runs on TOMORROW's calendar, not today's.
+      let active = activeToday;
+      if (nowMin >= 1080 && depMin < 420) {
+        depMin += DAY_MIN;
+        active = activeTomorrow;
+      }
+      if (!active.has(serviceId)) continue;
       if (depMin >= nowMin) {
         results.push({ line: pattern.line, headsign: pattern.headsign, patternId, stopIndex, depMin });
       }
@@ -160,7 +175,8 @@ function nextDepartures(net, stopIdOrName, dateStr, nowMin, opts = {}) {
 
 const MHDTimetable = {
   isServiceActive, activeServicesOn, patternDeparturesOn, nextDepartures,
-  resolveStopIds, boardDepartures, matchStopNames, normalizeName, normalizeLoose
+  resolveStopIds, boardDepartures, matchStopNames, normalizeName, normalizeLoose,
+  addDays
 };
 
 if (typeof module !== "undefined" && module.exports) module.exports = MHDTimetable;
