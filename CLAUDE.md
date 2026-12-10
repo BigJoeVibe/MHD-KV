@@ -14,6 +14,7 @@ projektu. Backlog je v `TASK.md`, historie v `changelog.md`.
 - **Repo (GitHub):** `BigJoeVibe/MHD-KV`, branch `main`
 - **Aktuální verze:** v0.2.0 (10. 10. 2026: nastavení, vlastní Moje trasy, odkazy DPKV). Schéma: 0.x = vývojové/testovací
   verze; 1.0.0 přijde, až appka pokryje širší cíl (rozhodnuto 17. 7. 2026).
+- **10. 12. 2026 — ⭐ FÁZE 0 ZADÁNA (`handoff.md`):** oprava padající obnovy dat (stream, okno dnes−7, sloučené kalendáře, nový guard, Issue při pádu) + noční spoje + hláška „platí do“. Data končí 31. 12. — termín. Plán: `docs/NAVRH_OPRAV_2026-12-10.md`.
 - **Stav (k 21. 8. 2026):** appka běží na GitHub Pages, git dělá Claude Code (executor).
   **10. 10. 2026 — FIX-DIRECT:** přímé spoje už nemaže Pareto filtr (Pareto jen pro přestupy), Moje trasy
   ukazují přestup jen když ušetří ≥ 3 min, Hledat okno 180 min / limit 20. Viz `TASK.md` → FIX-DIRECT.
@@ -185,6 +186,11 @@ běhu načítá desítky kB dokumentace. Proto:
 
 - Conventional commits: `typ: popis` (feat/fix/docs/refactor/chore).
 - Verze dle SemVer; vydání = tag na GitHubu.
+- **Cloudová session (Claude Code v cloudu jako manager+executor, od 10. 10. 2026):** pracuje
+  v klonu z GitHubu, ne v této složce. Push z cloudu **nejde**, dokud není nainstalovaná aplikace
+  Claude na GitHubu (403). Náhradní cesta: `git bundle` do této složky → Claude Code ho nahraje přes
+  **samostatnou review větev** (log + diff + testy) → po Joeově OK fast-forward + push. Detail a
+  otevřená rozhodnutí: `TASK.md` → „OTEVŘENÉ K ROZHODNUTÍ (10. 10.)".
 - **Aktuální režim (od 2026-07-21):** git provádí **Claude Code (executor)**
   ve svém terminálu — commit i push po každém uzavřeném kroku. Cowork manager
   git nedělá (jen připraví commit message a spec). Detail: kod-jadro

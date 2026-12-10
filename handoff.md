@@ -1,184 +1,225 @@
-# Handoff — EXECUTOR spec (STEP UI-2: "show the whole stop list" button)
+# Handoff — EXECUTOR spec (PHASE 0 "Rescue": data pipeline + app correctness, v0.3.0)
 
 > **LANGUAGE:** this file, your code comments, commit messages and the `RESULT` section below are
-> **English**. Czech stays only in: stop names (they come from the data), UI strings shown to the
-> user, and the project docs `CLAUDE.md` / `TASK.md` / `docs/*.md` (those are the owner's, do not
-> translate them). Work internally in English.
+> **English**. Czech stays only in: stop names (from the data), UI strings shown to the user (quoted
+> below verbatim — do not translate or reword them), and the project docs `CLAUDE.md` / `TASK.md` /
+> `docs/*.md` (owner's docs — do not translate). Work internally in English.
 
-> 🔴 **ACTIVE SPEC (manager, 2026-08-21).** UI-1 is done, pushed and verified by Joe on Pages —
-> desktop **and** phone, both fine. This is **UI-2**, the feature Joe deferred while UI-1 shipped.
-> `index_raw.html` only. It is a **mobile-first** change: everything hard about it happens on a
-> phone.
+> 🔴 **ACTIVE SPEC (manager, 2026-12-10). Time-critical.** The daily data refresh has failed every
+> night since 2026-11-29, and all data in `network.json` ends **2026-12-31**. If this is not shipped
+> before 31 Dec, the app shows "nothing runs" from 1 Jan. Ideally ship before ~20 Dec (night bug
+> below hurts most over the holidays).
+> Full diagnosis (Czech): `docs/NAVRH_OPRAV_2026-12-10.md`. Joe approved: Phase 0 in full (1A),
+> neutral default routes (2B), and for dates beyond the data: honest message **and** an
+> "orientační" fallback (3A+B).
 
-> **Handoff for the lower CC (executor).** Implement per the bullets, **nothing beyond the spec**.
-> You do the git. Small steps, code as a **diff**, commit + test.
+> **Handoff for the executor.** Implement per the bullets, **nothing beyond the spec** (ideas →
+> `RESULT` → "Suggestions"). You do the git. Small commits, one concern per commit.
 
 ## How to start
-1. "Use skill **kod-jadro**."
-2. `git pull --rebase` — the J8 data refresh commits daily.
-3. Read `CLAUDE.md`, and in `index_raw.html` the picker block (~1085–1180) plus its CSS
-   (`.stop-picker*`, ~421–446).
+1. "Use skill **kod-jadro**." Read `CLAUDE.md` (skim), this file fully, then the files you touch.
+2. `git status`. The working tree has **uncommitted manager docs** (`TASK.md`, `changelog.md`,
+   `CLAUDE.md`, `docs/NAVRH_OPRAV_2026-12-10.md`, this `handoff.md`). Commit them first:
+   `docs: manager notes 2026-11-09 + phase 0 spec`. Ignore pure line-ending (CRLF) noise.
+3. `git pull --rebase` — the local clone is **behind origin** (origin has data commits up to
+   2026-11-28 and Joe's web edit `6a2d7cf` of `update_data.js`). On a conflict in `TASK.md` /
+   `changelog.md` keep both sides.
+4. Create branch `fix/phase0-pipeline`. All work goes there (rollout below).
+
+## Hard rules
+- **Never commit `data/network.json` or `data/data_source_state.json` by hand.** Only the workflow
+  writes them. (Local test builds: restore with `git checkout -- data/` before committing.)
+- `index.html` must stay **byte-identical** to `index_raw.html` (edit `index_raw.html`, copy over).
+- Do not touch the legacy test files beyond what is listed. New tests go to a **new**
+  `scripts/phase0.test.js` that sets `process.exitCode = 1` on any failure.
+- **Expected:** after the window trim, the *legacy* suites (`routing.test.js`, `timetable.test.js`,
+  `journey.test.js`) will print FAIL lines — they hardcode Feb/Aug/Oct 2026 dates and snapshot
+  counts. **Do not "fix" them now** (re-dating = Phase 1). Just report the counts in RESULT.
+- Internal ids `S#`/`P#` (and the new `C#`) change on every build. Never hardcode them; resolve stops
+  by name.
+- Dates/"today" everywhere in the pipeline: **Europe/Prague**, format `YYYYMMDD`. Helper:
+  `new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Prague',year:'numeric',month:'2-digit',day:'2-digit'}).format(d).replace(/-/g,'')`.
 
 ---
 
-## What Joe asked for, in his words
+## Root causes (verified — so you know *why*)
+- **OOM:** `update_data.js` `extractText()` + `parseCSV()` load whole **national** `trips.txt`,
+  `stops.txt`, `calendar.txt`, `calendar_dates.txt` into memory as row objects (~11× file size on the
+  heap). The source grew → exit 134 (heap OOM). Only `stop_times.txt` is streamed today.
+- **History:** no date filtering anywhere (filter by route→trip→service_id; build copies every
+  `add`/`rem` date). Data reach back to 2020; 84 % of trips never run again.
+- **Growth ×5 since 9 Nov:** the source switched to **one service_id per trip** (388 → 10 211
+  services, only 380 distinct; 26 distinct in the current window).
+- **Slowness:** `timetable.js` `activeServicesOn()` scans all ~10k services, called ~2–4k× per card.
+- **Guard rejects correct data:** `THRESHOLDS` trips≥9000, `MAX_DROP_RATIO` 0.2,
+  `verify_network.js:33` `meta.lines.length === 23`, `:173-174` fixed dates 20260202/20260207, and
+  the "services with exceptions > 0" check.
 
-- A button **on the right inside the field** ("místo tam je") that opens the **complete** stop list.
-- It opens **only on the button** — *not* when the field is focused or clicked. Reason he gave: on a
-  phone the list would jump over the departures every time he touches the field.
-- It must work on **mobile**: scrolling inside the list, no "endless" list, rows that stay tappable
-  while scrolling, and **a way back to typing**.
-- **All three fields** (Joe's decision, variant A, 21. 8.): `Odkud`, `Kam` in Hledat **and** the
-  stop field in Tabule. One shared picker → one implementation, identical behaviour everywhere.
+---
 
-## UI-2a — the button
+## Tasks
 
-- Add a `<button type="button">` inside `.stop-picker` (it is already `position: relative`), absolutely
-  positioned at the right edge of the input, vertically centred. Give the input `padding-right`
-  so a long stop name never runs underneath it.
-- Label: a chevron (`▾`) plus `aria-label="Zobrazit všechny zastávky"` and `title` with the same
-  text. No image assets, no icon font.
-- **Tap target at least 40 × 40 px**, even though the input is ~42 px tall — the visible chevron may
-  be smaller, the hit area may not.
-- ⚠️ **The button must not steal focus.** Put `onmousedown="event.preventDefault()"` on it, exactly
-  like the suggestion rows in UI-1a. Without it, clicking the button while the input has focus
-  fires `blur`, which schedules the 150 ms timer, which closes the list **right after** the button
-  opened it — the feature would look broken at random.
-- The chevron flips (`▾` / `▴`) or gets a state class while the full list is open — the user must be
-  able to see that the button is a toggle.
+### P0-1 Streaming filter with bounded memory (`scripts/update_data.js`)
+- Add `streamCSV(extractor, zip, member, onRow)`: `spawn` unzip/tar → `readline`, parse the
+  **header** and map columns **by name** (no positional `parseFields(line, 4)`); count/skip rows whose
+  field count ≠ header length (log the count). CSV quoting as in the existing parser.
+- Order (keep exactly): `agency` → `routes` (KV filter as today) → `trips` (keep `route_id ∈ KV`,
+  collect `service_id`s) → `calendar` (keep `service_id ∈ set`) → `calendar_dates` (keep
+  `service_id ∈ set` **and** `date ≥ WINDOW_START`) → compute services active on ≥ 1 date in
+  `[WINDOW_START, ∞)` → drop trips without such a service → `stop_times` (stream, keep trips left) →
+  `stops` (keep used).
+- Remove `extractText`/whole-file parsing for these files (small `agency`/`routes` may stream too).
+- **Acceptance:** `node --max-old-space-size=384 scripts/update_data.js --force` completes locally on
+  Joe's PC (proves memory no longer depends on the national file size). Report peak RSS if easy
+  (`/usr/bin/time -v` or `process.memoryUsage()` log).
 
-## UI-2b — opening, closing, and the way back to typing
+### P0-2 Date window
+- `WINDOW_START = Prague today − 7 days`. Computed **once** in `update_data.js`, passed to the build as
+  `--window-start=YYYYMMDD`. `build_network.js` computes the same value if the arg is missing (manual
+  runs). Allow override via env `WINDOW_START` (tests). **No upper cap** — the source's own end is the
+  limit, so a new timetable flows in by itself.
+- The build applies the window **again** (defence in depth; it must never leak history even when run
+  by hand on an old subset).
 
-Add a per-field flag, e.g. `pickerShowAll[fieldId]`, meaning "the list currently shows everything,
-not a filtered match".
+### P0-3 Canonical, de-duplicated services + window trim (`scripts/build_network.js`)
+- `validUntil` = last date on which **any** kept trip runs.
+- For each service compute its active dates in `[WINDOW_START, validUntil]`; re-encode in the
+  **same shape** `{d, s, e, add, rem}` (s clamped to WINDOW_START, add/rem only inside the window, no
+  redundant exceptions); de-duplicate by the **active-date set** → ids `C0…Cn`; trips reference them.
+  The app's `isServiceActive` must give **identical** answers for every date in the window (add a
+  build-time self-check: for every original service and every window date, original vs canonical →
+  0 differences, else exit 1).
+- Drop patterns with no trips in the window; drop stops not used by any kept pattern;
+  `meta.lines` = lines with ≥ 1 trip in the window (seasonal line 23 will disappear and come back
+  automatically).
+- `meta`: `{schema: 2, generated: <ISO datetime>, windowStart, validUntil, source: {url,
+  lastModified, zipBytes}, lines}`. Keep the existing `meta.source` text as `meta.sourceNote`.
+- `COORD_OVERRIDES`: an unused override (e.g. Tesco, not served now) must stay a **WARN**, not fail.
+- **Reference values** (manager's simulation on the 2026-11-28 data, window 20261203):
+  1 653 trips · 199 patterns · 22 lines · 148 served stops · 26 services · ~96 KB raw / ~15 KB gzip;
+  trips per day ≈ 920 weekdays, ≈ 590 weekends, min 397 (25 Dec). Your real run uses a **newer**
+  source (likely incl. the December timetable change) → numbers will differ, same order of magnitude.
+  Anything > ~300 KB means history leaked.
 
-- **Button click → toggle.** Open: set the flag, render **all** of `getStopNames()` (already unique,
-  already sorted `cs`), open the list. Closed → open, open → closed.
-- **Do NOT focus the input when opening.** On a phone that would raise the keyboard and eat half the
-  space the list needs. This is the deliberate choice; say in `RESULT` if something forces otherwise.
-- **The way back to typing:** tapping into the input must work as it always has — the field takes
-  focus, the keyboard appears, and as soon as the user types, `onPickerInput` **clears the flag** and
-  the list goes back to normal filtered mode. Never leave the full list showing over typed text.
-- **`onPickerFocus` must respect the flag.** It currently calls `showPickerSuggestions(value)`, which
-  would silently replace the full list with a filtered one (or with nothing, when the field is
-  empty). If the flag is set, leave the list as it is.
-- **Closing, all paths:** the button again · `Escape` · picking a row · **a click or tap anywhere
-  outside the picker**. That last one needs a document-level listener, because the input may not
-  have focus, so there is no `blur` to lean on. Register it **once** (not per render), ignore events
-  whose target is inside a `.stop-picker`, and clear the flag when it fires.
-- Leave the existing blur timer, the snap-to-canonical-name and `onCommit` logic **untouched** —
-  they still own the "user typed free text and clicked away" path.
+### P0-4 New guard (replaces `THRESHOLDS`/`MAX_DROP_RATIO`/`runGuard`)
+"prev" = the network.json before this run, "new" = freshly built. Count trips per date with the
+app's own `isServiceActive` logic (handle prev's old service shape).
+- **FAIL** (→ rollback, exit 1):
+  1. invalid JSON / schema integrity: every trip's service exists, every pattern's stops exist,
+     `off.length === stops.length`, per-trip `offs` length matches, every kept stop has non-zero
+     coordinates inside lat 50.10–50.35, lon 12.65–13.05;
+  2. **like-for-like per date:** for each date in `[today, today+6]` where prev has > 0 trips:
+     `new(d) < 0.7 × prev(d)` → fail (lists dates). Dates where prev has 0 are skipped;
+  3. file size outside 20 KB – 1.5 MB;
+  4. `new(today) === 0` while `prev(today) > 0`;
+  5. `verify_network.js` fails (after P0-5).
+- **WARN only** (logged + summary, never blocks): `validUntil < today + 14`; a line that has trips in
+  prev during `[today, today+13]` but none in new; served stops < 0.8 × prev; lines < 15.
+- Write a short report to `$GITHUB_STEP_SUMMARY` when set (counts, windowStart, validUntil, per-day
+  trips today..+6 prev vs new, warnings, failures).
+- First run note: prev is the history-heavy build — like-for-like on the same dates passes (manager
+  compared 1 450 board/journey cases on 3–31 Dec: 0 differences).
 
-## UI-2c — the list itself on a phone
+### P0-5 `scripts/verify_network.js`
+- Replace fixed dates with dates derived from `new`: the next weekday and the next Saturday within
+  `[today, validUntil]` that have active trips (if none, SKIP with a WARN — not FAIL).
+- Replace `meta.lines.length === 23` with `>= 15`. Remove the "services with exceptions > 0" check (or
+  make it informational). Review every remaining check for snapshot assumptions; list changes in
+  RESULT.
 
-- `.stop-picker-suggestions` today is `overflow: hidden` with **no height limit**. 155 rows would run
-  off the screen — this is Joe's "nekonečný seznam". Add `max-height` (something like
-  `min(50vh, 320px)`) and `overflow-y: auto`. It must apply in both modes; the filtered list is ≤ 8
-  rows and will not notice.
-- **Rows must stay tappable while the list scrolls.** This is why UI-1a deliberately kept selection
-  on `click` and only called `preventDefault()` on `mousedown` — `mousedown` is synthesized *after*
-  a touch gesture, so it does not block scrolling. **Do not** move selection to `pointerdown` /
-  `touchstart` "to make it snappier"; that is exactly the bug this design avoids.
-- ⚠️ **Check the stacking order.** `.stop-picker-suggestions` is `z-index: 20`, the sticky header is
-  100 and the tab bar 99. With a short filtered list this never showed; a 50vh list very well may
-  slide **under** the tab bar. If it does, raise the list's `z-index` above them — and only that,
-  no other layout changes. Report in `RESULT` whether it was actually needed.
-- Rendering 155 rows at once is fine (plain string join, one `innerHTML` write) — do **not** add
-  virtual scrolling, lazy chunks or a library.
+### P0-6 State file + workflow (`data/data_source_state.json`, `.github/workflows/update-data.yml`)
+- State file gets `lastChecked` (ISO datetime) written on **every successful run, including the
+  "source unchanged → skip" path**. This replaces the keepalive (the repo gets a tiny commit daily,
+  so GitHub's 60-day auto-disable cannot trigger). Delete the keepalive step.
+- Workflow: `actions/checkout` + `actions/setup-node` → current major (v5 or newer — check the
+  Marketplace), `node-version: '24'`. Commit step: `git pull --rebase` before `git push`.
+- `permissions: contents: write, issues: write`. Add a final step `if: failure()` using `gh` (preinstalled,
+  `GH_TOKEN: ${{ github.token }}`): if an **open** issue labelled `data-update-failed` exists → add a
+  comment with the run URL; otherwise create it (title `Obnova dat selhala`, body with run URL).
+  Add a step `if: success()` that closes such an open issue with a comment "OK again: <run URL>".
+  Create the label if missing (`gh label create ... || true`).
 
-## DO NOT TOUCH
+### P0-7 Night trips use the next day's calendar (`timetable.js`, `journey.js`)
+- Bug: when a departure is shifted by +1440 (evening view, `nowMin ≥ 1080 && raw < 420`, see
+  `timetable.js` ~140, `journey.js` `nightAdjust` ~30 and its callers ~55/61, and the
+  `while (dep1 < nowMin) dep1 += 1440` roll in the transfer builder ~101), the trip is still checked
+  against **today's** active services. Trips are encoded on their own service day (max startMin is
+  1435), so a shifted trip must be checked against `activeServicesOn(net, addDays(date, k))` where
+  k = number of +1440 shifts. Apply consistently to every place that shifts.
+- Reference (simulation): every Friday evening the board showed 131 next-morning trips that do not
+  run on Saturday and missed 46 that do; 31 Dec showed 146 non-existent trips. Example: a line 51 trip
+  at 04:37 running Mon–Fri appeared on Friday 23:00 at "Garáže MHD".
+- Tests in `phase0.test.js` with dates **derived from the data** (find a Friday F in the window with
+  F+1 also in the window): at F 23:00 no shifted result comes from a service inactive on F+1, and
+  shifted results active on F+1 do appear (board + planBoard + planJourney).
 
-- `scripts/*` — all of it. This handoff is `index_raw.html` + `index.html`.
-- Matching/snapping/`resolveStopId` (STEP C), line colours (STEP B), the `timeToggleHtml()` work from
-  UI-1b, `DATA.routes`, tab bar, violet mode, card layout.
-- No new dependency, no new file, no build step.
-- ⚠️ **Never hardcode `S#`/`P#` ids** — the daily J8 refresh reshuffles them.
+### P0-8 Dates beyond the data: honest message + "orientační" fallback (`index_raw.html`)
+- Read `NET.meta.windowStart` / `NET.meta.validUntil`. If missing (old cached JSON from Pages):
+  derive `validUntil` = max over services of `e` and `add`; no windowStart → no min.
+- "Jindy" date input: `min = windowStart` (formatted for the input). A typed date < windowStart →
+  show `Starší data než týden zpět aplikace nemá.` and no results.
+- Selected date **D > validUntil** (applies to Moje trasy, Hledat, Tabule; in "Teď" mode too — i.e.
+  from 1 Jan if no new data arrived):
+  1. Banner (exact text): `Pro {D} zatím nemám jízdní řád – data v aplikaci platí do {validUntil}.`
+     (dates as `d. m. yyyy`).
+  2. Fallback: reference date **R** = the most recent date ≤ validUntil with the **same weekday** as D
+     whose active-trip count ≥ 0.7 × the median count of same-weekday dates in the window (skips
+     holidays like 25 Dec); if none qualifies, the most recent same-weekday date with any trips.
+     Compute results for R with the same time of day; render them **visually distinct** (muted
+     colour / dashed border) under the label (exact text):
+     `Orientačně podle jízdního řádu z {weekday} {R} – skutečné časy se mohou lišit, ověřte na dpkv.cz.`
+     ({weekday} lowercase Czech, e.g. `pátek`; reuse existing day names if present).
+  3. Countdowns ("za 5 min") stay on orientační rows in "Teď" mode (times map onto today's clock);
+     the label stays visible above the list.
+- Also add to Nastavení → "Verze dat": `Jízdní řád platí do: {validUntil}` (keep existing line).
 
-## Checks (manual — there is no UI test harness)
+### P0-9 Small app fixes (`index_raw.html`, `scripts/timetable.js`)
+- Tabule stuck on "Načítám síť…": in the `fetch('data/network.json')` `.then` (~968) also re-render
+  when `currentTab === 'board'`; in `.catch` (~972) also for `'board'` and `'settings'`.
+- Memoize `activeServicesOn(net, dateStr)`: `WeakMap(net) → Map(dateStr) → Set`. Callers must not
+  mutate the returned Set (check; copy if any does). Same results, much faster.
 
-| check | expectation |
-|---|---|
-| all three fields | the button is in `Odkud`, `Kam` **and** the Tabule stop field, and behaves identically |
-| opens only on the button | focusing or clicking the field alone never opens the full list |
-| toggle | second click on the button closes it; chevron state matches what is on screen |
-| pick a row | selects the stop, closes the list, Tabule refreshes immediately |
-| back to typing | tap the field, type one letter → list switches to filtered matches, full-list flag gone |
-| outside click | tapping the departures or another field closes the list |
-| long name | the longest stop name does not run under the button |
-| scrolling | the list scrolls inside itself, the page behind it does not; a row tapped after scrolling still selects |
-| stacking | the open list is not covered by the sticky header or the tab bar |
-| data not ready | pressing the button before `network.json` has loaded does nothing and throws nothing |
+### P0-10 Neutral defaults (privacy, Joe's decision 2B)
+- `DEFAULT_ROUTE_GROUPS` → `{ name: 'Nádraží–Centrum', pairs: [{from:'Horní nádraží', to:'Tržnice'},
+  {from:'Dolní nádraží', to:'Tržnice'}] }` (transfers `'default'`). Default `boardStop = 'Tržnice'`.
+- Users with stored routes are unaffected (`storageGet` wins) — verify. Do **not** touch docs/tests
+  mentioning home stops (Phase 1).
 
-## PROOF / verification
+---
 
-1. `node scripts/routing.test.js`, `journey.test.js`, `timetable.test.js` → all PASS, no FAIL lines.
-2. `node scripts/verify_network.js` → **20/20 PASS**.
-3. Copy `index_raw.html` → `index.html`, `diff -q` clean, commit both.
-4. Into `RESULT`: whether the `z-index` had to be raised, how the outside-click listener is
-   registered and torn down across re-renders, and anything the "do not focus the input" decision
-   made awkward.
+## Verification (you, before merge)
+1. `node scripts/update_data.js --force` locally (with the 384 MB heap flag once) → guard PASS,
+   summary printed; output size / counts vs the reference values; then `git checkout -- data/`.
+2. `node scripts/verify_network.js` on the new build → all PASS (or justified SKIPs).
+3. `node scripts/phase0.test.js` → exit 0. Legacy suites: run, record FAIL counts (expected).
+4. Serve locally (`python -m http.server 8000`, open `http://localhost:8000`) with the new build in
+   `data/` (do not commit it): all 4 tabs load fast; Tabule loads while it is the active tab;
+   "Jindy" min date works; set "Jindy" to a date after validUntil → banner + orientační rows; Friday
+   23:00 board at Garáže MHD has no Mon–Fri-only 04:37 line 51 trip. 0 console errors.
+5. Timing: log ms for the first render of Moje trasy (2 cards) before/after (expect seconds → ~0.1 s).
 
-**Visual and device testing is Joe's** — desktop and phone. You have no browser.
+## Rollout (git)
+1. Push `fix/phase0-pipeline`. Tell Joe (RESULT) to run the workflow **on the branch**: GitHub →
+   Actions → `update-data` → "Run workflow" → branch `fix/phase0-pipeline` → Run. It commits fresh
+   data to the branch (Pages is unaffected — it deploys from `main`).
+2. After a green run with a sane summary: merge into `main` (fast-forward or merge commit; on a
+   conflict in `data/*` take the **branch** version). Push.
+3. Joe runs the workflow once more on `main` (manual = FORCE). Then Pages updates in ~1 min.
+4. Version **v0.3.0**, tag after Joe's OK. `changelog.md` entry (English, 2–4 bullets).
 
-## RESULT (filled in by the executor)
+## Out of scope (Phase 1/2 — do not do now)
+Stale-data banner via `lastChecked`, unknown-stop message in saved routes, day-level `boardCache`,
+Prague TZ in the UI clock, escaping data strings, re-dating legacy tests / fixtures / CI, removing
+`index_raw.html` duplication, dead F1 code, `Linka3.pdf`, `proto_routing.py`, docs restructure,
+attribution footer, PWA/offline, GPS.
 
-**Done, `index_raw.html` only, all three fields (`searchFrom`, `searchTo`, `board`) share the one
-implementation via `PICKER_FIELDS`/`stopPickerHtml`.**
+---
 
-- **UI-2a (button):** `<button type="button" class="stop-picker-toggle">` added inside `.stop-picker`,
-  absolute-positioned at the right edge (`top:50%; right:2px; transform:translateY(-50%)`), 40×40 px
-  hit area, `onmousedown="event.preventDefault()"` so it never steals focus (same pattern as UI-1a's
-  suggestion rows). `.stop-picker .stop-picker-input { padding-right: 44px }` keeps long names clear
-  of it — needed a `.stop-picker .stop-picker-input` selector, not just `.stop-picker-input`, because
-  the existing `.search-field input` rule has equal-or-higher specificity and would otherwise win.
-  Glyph flips `▾`/`▴` via `updatePickerToggleIcon()`, plus an `.open` class for a colour change
-  (`--blue2`, or `--violet` in violet mode).
-- **UI-2b (state machine):** new `pickerShowAll[fieldId]` flag. `togglePickerShowAll()` flips it and
-  either renders `getStopNames()` (via new `renderPickerItems()`, factored out of
-  `showPickerSuggestions()` so both the filtered and full-list paths share one renderer) or closes the
-  list. `onPickerFocus` returns early when the flag is set — tapping the field never replaces the full
-  list. `onPickerInput` clears the flag on the first keystroke, handing control back to the filtered
-  path, per spec. The input is deliberately never focused programmatically when the button opens the
-  list.
-- **Outside click:** one `document.addEventListener('click', onDocumentClickForPicker)` registered
-  once, at the very end of the script next to `updateModeClasses()`/`render()` — not inside any render
-  function, so it survives every tab switch and re-render untouched (nothing to tear down). The
-  handler loops `PICKER_FIELDS`, and for each field with `pickerShowAll` set, checks whether the click
-  landed inside *that field's own* `.stop-picker` (via `closest`) before closing it — a per-field check,
-  not "close everything on any outside click", because opening field B's full list while field A's is
-  still open must close A without touching B. Traced the tab-switch case by hand: a tab-bar click fires
-  the tab's own `onclick` (which re-renders `#content`, possibly removing the picker's DOM entirely)
-  *before* the event bubbles to `document`; the handler's `getElementById` lookups then just return
-  `null` and every function involved already null-checks, so nothing throws even when the field the
-  flag belongs to no longer exists in the DOM.
-- **z-index:** raised `.stop-picker-suggestions` from 20 to 101 (above the sticky header's 100 and the
-  tab bar's 99) unconditionally, not just "if needed" — a `min(50vh, 320px)` list is large enough that
-  it will reach under the header on the shorter Tabule layout in ordinary use, not just as an edge
-  case, so I didn't see a reason to leave it as a maybe. No other stacking-context changes.
-- **One thing not explicitly in the spec, added for consistency:** `onPickerBlur`'s existing 150 ms
-  timer now also clears `pickerShowAll`/updates the icon before it closes the list. Without it, a
-  found-by-hand-tracing edge case: focus a field while its full list is open (spec says this must
-  *not* replace the list), then blur via Tab or clicking a non-interactive area *without typing and
-  without the document click landing outside the picker in time* — the timer would still close the
-  list but leave the flag `true`, so the toggle button's icon would show "open" while the list was
-  actually closed, and the next click on it would toggle the (stale) flag to `false` and appear to do
-  nothing instead of reopening. This is a one-line addition to code already scheduled for that path,
-  not new logic — the snap-to-canonical-name and `onCommit` calls after it are untouched.
-- **Awkwardness from "never focus the input":** none of substance — the existing focus/blur wiring
-  already assumed focus could arrive or leave independently of the list's contents, so a picker that's
-  open-but-unfocused fit without restructuring anything. The one real consequence is exactly what the
-  outside-click listener exists to solve (no `blur` to hang a close on), which the spec had already
-  anticipated.
-- **`renderPickerItems(fieldId, [])`** (network not loaded, or — theoretically — an empty stop list)
-  clears and closes the list the same way the old empty-match branch did; `togglePickerShowAll` also
-  short-circuits on `!NET` so pressing the button before data loads does nothing and cannot throw.
-
-**Verified:** `routing.test.js` / `journey.test.js` / `timetable.test.js` all exit clean, no `FAIL`
-lines; `verify_network.js` **20/20 PASS** (guard untouched, `scripts/*` untouched — confirmed via
-`git status`). `index.html` re-synced from `index_raw.html`, `diff -q` clean. Extracted the real inline
-`<script>` block and ran `node --check` on it — no syntax errors. **Not tested in a browser** — no
-DOM/touch simulation was attempted this time (previous handoffs built one-off `vm` DOM shims for this
-kind of interaction work; given the size of the state machine here I instead traced every path in the
-spec's Checks table by hand against the code rather than half-simulating it). All of it — the toggle,
-the focus/blur interplay, real scrolling, the stacking fix, touch timing — is Joe's to confirm on
-desktop and phone per the Checks table above.
+## RESULT (executor fills in)
+- Commits:
+- Measurements (size raw/gzip, counts, windowStart, validUntil, per-day trips, peak memory, render ms):
+- Guard summary of the local run:
+- Legacy test FAIL counts (expected):
+- Own decisions / deviations from spec:
+- Suggestions (not implemented):
+- What Joe must do next (workflow run on branch, test on phone):

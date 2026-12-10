@@ -3,6 +3,13 @@
 Živý dokument — Claude (manager) aktualizuje průběžně. Přeplánování zapiš s datem.
 Detail v `docs/ROADMAP.md`, datová základna v `docs/DATA_SOURCES.md`.
 
+## ⭐ TEĎ: FÁZE 0 „Záchrana“ — ZADÁNO 10. 12. 2026 (spec v `handoff.md`)
+
+- **Proč:** noční aktualizace dat padá od 29. 11. (paměť, exit 134), data končí 31. 12. 2026, appka je pomalá (~5 s) kvůli historii od 2020 a změně schématu zdroje (1 služba = 1 spoj). Diagnóza a plán: `docs/NAVRH_OPRAV_2026-12-10.md`.
+- **Rozhodnutí Joe 10. 12.:** 1A = celá Fáze 0 (pipeline + noční spoje + hláška/orientační režim + Tabule + memo); 2B = výchozí trasy neutrální příklad (Horní/Dolní nádraží → Tržnice, tabule Tržnice); 3A+B = pro data za koncem JŘ poctivá hláška **i** orientační výsledky z posledního stejného dne v týdnu; data max. **7 dní zpět**.
+- **Před nasazením (Joe):** na mobilu i PC Nastavení → Export tras (záloha). Kdo nikdy trasy neupravoval, uvidí po nasazení nový výchozí příklad — vlastní trasy pak přidat znovu nebo Import.
+- **Pak:** Fáze 1 „Kvalita a úklid“ (banner zastaralých dat, testy s fixture, úklid F1, dokumentace, atribuce) a Fáze 2 „Funkce“ (PWA offline, GPS nejbližší zastávka). Detail v návrhu.
+
 ## TEĎ (aktivní směr — od 19. 7. 2026): jádro A→B
 
 | # | Úkol | Priorita | Stav | Pozn. |
@@ -414,6 +421,60 @@ Až po UI-1. Zadání, jak ho Joe formuloval:
   filtrovaný režim · zavření i kliknutím mimo (potřebuje posluchač na dokumentu, protože pole
   nemusí mít fokus) · `max-height` + `overflow-y: auto` na seznam · výběr zůstává na `click`,
   aby rolování prstem nevybíralo zastávky · prověřit překryv se sticky lištou (`z-index` 20 × 100/99).
+
+---
+
+## 🟢 ROBOT UPDATE-DATA OPRAVEN (9. 11. 2026)
+
+- **Problém:** workflow `update-data` padal od 14. 10. (`ENOBUFS` — kalendáře zdroje přerostly 50 MB).
+- **Fix:** `scripts/update_data.js` ř. 109, `maxBuffer` 50 → 250 MB; commit `6a2d7cf` (Joe na GitHubu),
+  ruční běh OK, datový commit `ff25e91`. Detail v `changelog.md`.
+- ⚠️ **Lokální repo je pozadu za GitHubem** (chybí datové commity od 11. 10., `6a2d7cf`, `ff25e91`).
+  Před dalším pushem z PC nejdřív `git pull`.
+- 📌 **Odložené (nic nehoří):**
+  - Varianta B: číst `calendar*.txt` po řádcích (stream jako `stop_times.txt`) — trvalé řešení, kdyby zdroj
+    dál rostl (strop 250 MB má teď rezervu cca 5×).
+  - Node 20 → 24 v workflow (`setup-node` `node-version`, `actions/checkout` a `setup-node` na v5) —
+    zatím jen žluté varování v Actions.
+
+---
+
+## 🟡 OTEVŘENÉ K ROZHODNUTÍ (Joe, 10. 10. 2026 večer) — „zatím nic, rozmyslím si to"
+
+**Stav nasazení:** `main` = `533f6a3` (FIX-DIRECT `e1b5b18` + v0.2.0 `533f6a3`), pushnuto Claude Code
+10. 10. ~15:35. **Joeův test na mobilu zatím neproběhl** — postup: obnovit stránku → ✎ Upravit Moje
+trasy (přidat trasu + přestupy) → klepnout na číslo linky (dpkv.cz) → Nastavení (limit výsledků + Hledat)
+→ Jindy pá 9. 10. 18:11, Okružní → Tržnice musí ukázat 15 v 18:11 i 13 v 19:10.
+
+**1. Veřejnost repa (repo `BigJoeVibe/MHD-KV` je PUBLIC).** Joe se ptal, proč se v gitu řeší `TASK.md`.
+Fakt: `TASK.md`, `CLAUDE.md`, `changelog.md`, `handoff.md`, `docs/` jsou v gitu od července → kdokoli je
+na GitHubu přečte. Manager prošel obsah 10. 10.: žádná hesla, e-mail, telefon ani jméno. Jediné osobní:
+**Krátká / Okružní = „Domov"** (dokumenty i výchozí trasy v appce) → je vidět přibližné bydliště
+(veřejné od srpna). Vlastní trasy z editoru (v0.2.0) jsou jen v prohlížeči, na GitHub nejdou.
+Varianty (nerozhodnuto):
+- **A** nechat jak je — riziko: viditelná oblast bydliště.
+- **B** přejmenovat „Domov–Centrum" na neutrální název v appce i dokumentech (doporučení managera,
+  pokud to Joeovi vadí) — riziko: starší verze zůstanou v historii gitu.
+- **C** projektové poznámky vyndat z gitu (jen lokálně) — riziko: rozbije práci cloudových sessions
+  (manager i Claude Code v cloudu je pak neuvidí).
+- **D** repo soukromé — riziko: GitHub Pages ze soukromého repa jen s placeným GitHub Pro, jinak appka
+  přestane běžet.
+
+**2. Push z cloudové session nejde (403).** Aplikace Claude na GitHubu NENÍ nainstalovaná pro
+`BigJoeVibe/MHD-KV`. Varianty: (A) Joe nainstaluje https://github.com/apps/claude/installations/select_target
+(účet BigJoeVibe → Only select repositories → MHD-KV) → manager pak pushne sám; (B) jako 10. 10.:
+manager uloží `git bundle` do složky projektu, Claude Code ho **nejdřív zreviduje na samostatné větvi**
+(log, diff, testy), až po Joeově OK fast-forward + push. Varianta B fungovala, ale je pracnější.
+Lekce: Claude Code bezpečnostní kontrola blokuje „pull z bundle rovnou do main" — vždy přes review větev.
+
+**3. Složky „MHD KV" a „MH KV" v `Documents\Claude\Projects`.** Vznikají prázdné vedle skutečné složky
+`MHDKV` (bez mezery). Nejspíš je zakládá desktopová appka Claude, protože projekt/konverzace má připojené
+složky s těmito názvy, které neexistují [ODHAD — neověřeno]. Jsou prázdné, lze smazat. Řešení: v appce
+u projektu „MHD KV" nastavit složku na `C:\Users\josef\Documents\Claude\Projects\MHDKV`.
+
+**4. Úklid ve složce projektu:** uložená stránka `Denní linky - Jízdní řády _ DPKV.html` + `_files/`
+(podklad pro `DPKV_LINE_URLS`, gitignored — nechat do prosincové kontroly odkazů) a záloha
+`_zalohy/TASK_2026-10-10_local.md` (Joeovy poznámky z 25. 8., obsah je už v `TASK.md` — lze smazat).
 
 ---
 

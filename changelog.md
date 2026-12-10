@@ -7,6 +7,16 @@ Backlog byl přesunut do `TASK.md`.
 
 ---
 
+## 2026-11-09 — data pipeline (verze appky beze změny, 0.2.0)
+
+- **Oprava robota `update-data` (GitHub Actions):** od 14. 10. každou noc padal s `spawnSync unzip ENOBUFS`.
+  Kalendáře celostátního zdroje (`calendar.txt` / `calendar_dates.txt`) přerostly strop 50 MB
+  ve funkci `extractText()` v `scripts/update_data.js`. Appka mezitím běžela na datech z 13. 10. (rollback).
+- **Fix:** výchozí `maxBuffer` 50 → 250 MB (ř. 109, stejně jako už měl `trips.txt`). Upraveno Joem přímo
+  na GitHubu, commit `6a2d7cf`.
+- **Ověřeno:** ruční běh workflow prošel celý (guard + `verify_network.js`), datový commit `ff25e91`,
+  zdroj z 8. 11. 2026 (ZIP 123 MB), počty beze změny: 23 linek / 160 zastávek / 10 211 spojů.
+
 ## 2026-10-10 (2) — v0.2.0 (Nastavení v appce, vlastní Moje trasy, odkazy na DPKV)
 
 - **Odkazy DPKV:** odznak linky je nově odkaz na stránku linky na dpkv.cz (všechny 3 taby, nový společný
