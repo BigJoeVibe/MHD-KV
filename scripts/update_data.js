@@ -9,6 +9,7 @@
 // Every file of the national feed is STREAMED line by line, so memory depends on the size
 // of the KV subset, not on the size of the source.
 // --force (or env FORCE=1/true) skips the pre-check (workflow_dispatch, tests).
+// Env ACCEPT_DROP=1 (manual run only) lets a checked drop in trips through the guard.
 // Env TODAY / WINDOW_START override the dates (tests).
 
 const fs = require("fs");
@@ -345,7 +346,7 @@ function countsOf(net) {
 }
 
 // New build vs. the previous one. `prev` may be null (first build) or have the old schema.
-function runChecks(prev, net, sizeBytes, today) {
+function runChecks(prev, net, sizeBytes, today, { acceptDrop = false } = {}) {
   const failures = integrityErrors(net);
   const warnings = [];
   if (sizeBytes < GUARD.minBytes || sizeBytes > GUARD.maxBytes) {
@@ -360,7 +361,9 @@ function runChecks(prev, net, sizeBytes, today) {
   }));
   const dropped = perDay.filter((x) => x.prev > 0 && x.next < GUARD.minDayRatio * x.prev);
   if (dropped.length) {
-    failures.push(`trips dropped below ${GUARD.minDayRatio * 100} % of the previous build on: ${dropped.map((x) => `${x.date} (${x.prev} -> ${x.next})`).join(", ")}`);
+    const detail = `trips dropped below ${GUARD.minDayRatio * 100} % of the previous build on: ${dropped.map((x) => `${x.date} (${x.prev} -> ${x.next})`).join(", ")}`;
+    if (acceptDrop) warnings.push(`like-for-like drop accepted by manual run — ${detail}`);
+    else failures.push(detail);
   }
   if (perDay[0].prev > 0 && perDay[0].next === 0) failures.push(`no trips today (${today}) although the previous build has ${perDay[0].prev}`);
 
@@ -437,7 +440,7 @@ function runGuard(prev, today) {
     return { result, report: reportText(null, result, 0) };
   }
   const sizeBytes = fs.statSync(NETWORK_JSON).size;
-  const result = runChecks(prev, net, sizeBytes, today);
+  const result = runChecks(prev, net, sizeBytes, today, { acceptDrop: process.env.ACCEPT_DROP === "1" });
 
   const vr = spawnSync(process.execPath, [VERIFY_SCRIPT], { cwd: ROOT, encoding: "utf8" });
   console.log((vr.stdout || "") + (vr.stderr || ""));

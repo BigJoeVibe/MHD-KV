@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '0 3 * * *'        # daily 03:00 UTC (04:00/05:00 in CZ)
   workflow_dispatch:            # manual run (button in Actions) — runs with FORCE=1
+    inputs:
+      accept_drop:              # tick only after checking that fewer trips are correct
+        description: 'Accept a drop in trips compared with the previous data'
+        type: boolean
+        default: false
 permissions:
   contents: write               # commit the refreshed data
   issues: write                 # report a failed run
@@ -23,6 +28,7 @@ jobs:
         timeout-minutes: 15     # a hung run must fail (and be reported), not just get cancelled
         env:
           FORCE: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
+          ACCEPT_DROP: ${{ github.event_name == 'workflow_dispatch' && inputs.accept_drop && '1' || '' }}
       # The state file gets a new `lastChecked` on every good run, so there is a commit every day.
       # That also keeps GitHub from disabling the schedule after 60 days of inactivity.
       - name: Commit changes
