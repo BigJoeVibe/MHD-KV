@@ -784,6 +784,12 @@ function coverageNoticeHtml(cov, selected) {
   return html;
 }
 
+// Under the results on the evening of the last data day: tomorrow's early trips are missing.
+function nightGapHtml(computedDate, selected, nowMin) {
+  const missing = window.MHDTimetable.missingNightDate(NET, computedDate, selected, nowMin);
+  return missing ? `<div class="orient-label">Spoje po půlnoci (${formatDataDate(missing)}) v jízdním řádu zatím nejsou.</div>` : '';
+}
+
 // ============================================================
 // MODE & HEADER
 // ============================================================
@@ -981,6 +987,7 @@ function renderDepartureCards() {
     });
   });
 
+  if (routeGroups.length > 0) html += nightGapHtml(cov.date, date, nowMin);
   html += `<button class="edit-btn wide" onclick="openRouteEditor()">✎ Upravit Moje trasy</button>`;
   el.innerHTML = html;
 }
@@ -1355,7 +1362,7 @@ function renderBoardRows() {
       html += `</div>`;
     });
   }
-  html += `</div></div>`;
+  html += `</div></div>` + nightGapHtml(cov.date, date, nowMin);
   el.innerHTML = html;
 }
 
@@ -1506,6 +1513,7 @@ function doSearch() {
   const nowMin = now.getHours() * 60 + now.getMinutes();
   const cov = window.MHDTimetable.dateCoverage(NET, date);
   searchCoverage = { cov, date };
+  searchNowMin = nowMin;
 
   searchResults = cov.date === null ? [] : window.MHDJourney.planJourney(NET, from, to, {
     date: cov.date, nowMin,
@@ -1514,7 +1522,6 @@ function doSearch() {
     minTransfer: settings.minTransfer
   });
   searchWindowUsed = settings.searchWindowMin;
-  searchNowMin = nowMin;
   searchMessage = cov.date !== null && searchResults.length === 0 ? 'Žádné spojení v daném čase.' : '';
   render();
 }
@@ -1524,8 +1531,9 @@ function renderSearchResults() {
   if (!el) return;
   if (searchResults === null) { el.innerHTML = ''; return; }
   const notice = searchCoverage ? coverageNoticeHtml(searchCoverage.cov, searchCoverage.date) : '';
+  const nightGap = searchCoverage ? nightGapHtml(searchCoverage.cov.date, searchCoverage.date, searchNowMin) : '';
   if (searchResults.length === 0) {
-    el.innerHTML = notice + (searchMessage ? `<div class="search-empty">${searchMessage}</div>` : '');
+    el.innerHTML = notice + (searchMessage ? `<div class="search-empty">${searchMessage}</div>` : '') + nightGap;
     return;
   }
 
@@ -1551,7 +1559,7 @@ function renderSearchResults() {
     }
     html += `</div>`;
   }
-  el.innerHTML = html;
+  el.innerHTML = html + nightGap;
 }
 
 // Sdileny popisek prestupu (J4-sort-2 tri varianty) — pouziva Hledat i Moje

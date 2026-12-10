@@ -22,6 +22,8 @@ function isServiceActive(service, dateStr) {
 }
 
 const DAY_MIN = 1440;
+const NIGHT_FROM = 18 * 60;          // from 18:00 on, early-morning trips mean tomorrow
+const PREVIOUS_DAY_UNTIL = 6 * 60;   // until 06:00, yesterday's late trips may still be running
 
 function addDays(dateStr, days) {
   const dt = new Date(Number(dateStr.slice(0, 4)), Number(dateStr.slice(4, 6)) - 1, Number(dateStr.slice(6, 8)) + days);
@@ -59,6 +61,12 @@ function activeServicesOn(net, dateStr) {
     byDate.set(dateStr, active);
   }
   return active;
+}
+
+// Trips of the PREVIOUS service day that run past midnight (times >= 24:00) are still on
+// the road in the small hours. Returns that day's active services, or null later in the day.
+function previousDayServices(net, dateStr, nowMin) {
+  return nowMin < PREVIOUS_DAY_UNTIL ? activeServicesOn(net, addDays(dateStr, -1)) : null;
 }
 
 const tripsPerServiceCache = new WeakMap(); // net -> Map(serviceId -> number of trips)
@@ -126,6 +134,13 @@ function dateCoverage(net, dateStr) {
   if (windowStart && dateStr < windowStart) return { status: "tooOld", date: null, validUntil };
   if (validUntil && dateStr > validUntil) return { status: "beyond", date: referenceDate(net, dateStr), validUntil };
   return { status: "ok", date: dateStr, validUntil };
+}
+
+// Evening of the last day in the data: the results would continue with tomorrow's early
+// trips, but that day is not in the timetable. `computedDate` is the date the results were
+// computed for. Returns the missing date (after the SELECTED date), or null.
+function missingNightDate(net, computedDate, selectedDate, nowMin) {
+  return nowMin >= NIGHT_FROM && computedDate === dataRange(net).validUntil ? addDays(selectedDate, 1) : null;
 }
 
 function patternDeparturesOn(net, patternId, dateStr) {
@@ -207,7 +222,8 @@ function nextDepartures(net, stopIdOrName, dateStr, nowMin, opts = {}) {
   if (!stopId) return results;
 
   const activeToday = activeServicesOn(net, dateStr);
-  const activeTomorrow = nowMin >= 1080 ? activeServicesOn(net, addDays(dateStr, 1)) : null;
+  const activeTomorrow = nowMin >= NIGHT_FROM ? activeServicesOn(net, addDays(dateStr, 1)) : null;
+  const activeYesterday = previousDayServices(net, dateStr, nowMin);
 
   for (const patternId in net.patterns) {
     const pattern = net.patterns[patternId];
@@ -221,10 +237,13 @@ function nextDepartures(net, stopIdOrName, dateStr, nowMin, opts = {}) {
       // patternu) — 3. prvek tripu. Kdyz chybi, pouzit sablonu pattern.off.
       const offset = (tripOffs || pattern.off)[stopIndex];
       let depMin = startMin + offset;
+      if (activeYesterday && depMin >= DAY_MIN && depMin - DAY_MIN >= nowMin && activeYesterday.has(serviceId)) {
+        results.push({ line: pattern.line, headsign: pattern.headsign, patternId, stopIndex, depMin: depMin - DAY_MIN });
+      }
       // Noční přesah (linka 51 a pod.): kolem půlnoci se pozdní odjezd počítá vůči "dnešku" i po přechodu do dalšího dne.
       // A trip shifted to the next day runs on TOMORROW's calendar, not today's.
       let active = activeToday;
-      if (nowMin >= 1080 && depMin < 420) {
+      if (nowMin >= NIGHT_FROM && depMin < 420) {
         depMin += DAY_MIN;
         active = activeTomorrow;
       }
@@ -242,7 +261,8 @@ function nextDepartures(net, stopIdOrName, dateStr, nowMin, opts = {}) {
 const MHDTimetable = {
   isServiceActive, activeServicesOn, patternDeparturesOn, nextDepartures,
   resolveStopIds, boardDepartures, matchStopNames, normalizeName, normalizeLoose,
-  addDays, tripCountOn, dataRange, referenceDate, dateCoverage, pragueTime
+  addDays, tripCountOn, dataRange, referenceDate, dateCoverage, pragueTime,
+  previousDayServices, missingNightDate
 };
 
 if (typeof module !== "undefined" && module.exports) module.exports = MHDTimetable;
