@@ -73,7 +73,10 @@ const stByTrip = {};
   for (const t in stByTrip) stByTrip[t].sort((a, b) => (+a.stop_sequence) - (+b.stop_sequence));
 }
 
-// Ruční doplnění GPS pro zastávky, které zdroj (CIS/GTFS) nemá (0,0). Joe, 2026-07-23.
+// Ruční doplnění GPS pro zastávky, které zdroj (CIS/GTFS) nemá (0,0).
+// coordinates © OpenStreetMap contributors (ODbL)
+// Platform nodes matched by stop name; two poles -> midpoint. "tesco" has no node of that
+// name any more and uses the platform standing there ("Shopland").
 // PROVIZORNÍ single-point na uzel — přesné směrové pozice řeší epic J9.
 // Klíč = normalizovaný název (ne JDFS-/S# id!) — ta jsou per-build volatilní, JrUtil je
 // při každé obnově přečísluje (viz docs/DATA_SOURCES.md, nález 2026-07-23). Název zastávky
@@ -81,13 +84,13 @@ const stByTrip = {};
 // (proto "lázně i" sedí i pro totožnou zastávku, která GPS má).
 const normalizeName = (n) => (n || '').replace(/^Karlovy Vary,/, '').trim().toLowerCase();
 const COORD_OVERRIDES = {
-  'kpt.jaroše':        [50.225355, 12.839125],  // střed 2 označníků (~90 m od sebe) — přesné směr. pozice → J9
-  'mattoniho nábřeží': [50.239712, 12.889429],  // 2 MHD označníky (příměstský 3. bod → J9)
-  'nádraží dalovice':  [50.255920, 12.885421],
-  'na pasece':         [50.252510, 12.882424],
-  'globus':            [50.217823, 12.806296],
-  'tesco':             [50.226009, 12.823021],
-  'lázně i':           [50.219270, 12.880980],
+  'kpt.jaroše':        [50.225598, 12.838591],  // 1 platform ("Kapitána Jaroše") — směr. pozice → J9
+  'mattoniho nábřeží': [50.239267, 12.888979],  // střed 2 označníků (A, B)
+  'nádraží dalovice':  [50.255936, 12.885515],
+  'na pasece':         [50.252537, 12.882426],
+  'globus':            [50.217759, 12.806492],
+  'tesco':             [50.226049, 12.823117],
+  'lázně i':           [50.219527, 12.880935],
 };
 const overrideUsed = new Set();
 
