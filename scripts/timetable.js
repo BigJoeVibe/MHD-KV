@@ -21,10 +21,20 @@ function isServiceActive(service, dateStr) {
   return service.d[dow] === 1;
 }
 
+// Memoized per network object: one board card asks for the same date thousands of
+// times. Callers must treat the returned Set as READ-ONLY.
+const activeServicesCache = new WeakMap(); // net -> Map(dateStr -> Set)
+
 function activeServicesOn(net, dateStr) {
-  const active = new Set();
-  for (const serviceId in net.services) {
-    if (isServiceActive(net.services[serviceId], dateStr)) active.add(serviceId);
+  let byDate = activeServicesCache.get(net);
+  if (!byDate) { byDate = new Map(); activeServicesCache.set(net, byDate); }
+  let active = byDate.get(dateStr);
+  if (!active) {
+    active = new Set();
+    for (const serviceId in net.services) {
+      if (isServiceActive(net.services[serviceId], dateStr)) active.add(serviceId);
+    }
+    byDate.set(dateStr, active);
   }
   return active;
 }
