@@ -7,6 +7,19 @@ Backlog byl přesunut do `TASK.md`.
 
 ---
 
+## 2026-12-10 — v0.3.0 (Phase 0 "Rescue": data pipeline + app correctness) — on branch, not live yet
+
+- **Nightly data update fixed** (failing since 2026-11-29, out of memory): every file of the national feed is
+  streamed, only trips running from today−7 are kept and identical calendars are merged. `network.json`
+  3.2 MB → 95 KB; first render of Moje trasy 12.7 s → 24 ms (headless Chrome on a PC).
+- **New guard and workflow:** per-day trip comparison, integrity checks and a run summary; a failed run opens
+  the issue „Obnova dat selhala“; Node 24; a daily `lastChecked` commit replaces the keepalive.
+- **App:** trips after midnight follow the next day's calendar; dates past the end of the timetable show a
+  message plus „orientační“ results; Tabule no longer stays on loading; neutral default routes (saved routes
+  are untouched).
+- **Waiting for:** a green workflow run on `fix/phase0-pipeline`, then the merge into `main`. The legacy test
+  suites print FAIL on the new data (hardcoded dates, Phase 1).
+
 ## 2026-11-09 — data pipeline (verze appky beze změny, 0.2.0)
 
 - **Oprava robota `update-data` (GitHub Actions):** od 14. 10. každou noc padal s `spawnSync unzip ENOBUFS`.

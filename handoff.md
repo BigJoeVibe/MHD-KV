@@ -216,10 +216,90 @@ attribution footer, PWA/offline, GPS.
 ---
 
 ## RESULT (executor fills in)
-- Commits:
-- Measurements (size raw/gzip, counts, windowStart, validUntil, per-day trips, peak memory, render ms):
-- Guard summary of the local run:
-- Legacy test FAIL counts (expected):
-- Own decisions / deviations from spec:
-- Suggestions (not implemented):
-- What Joe must do next (workflow run on branch, test on phone):
+
+**Status 2026-12-10:** all P0 tasks implemented and verified locally, branch `fix/phase0-pipeline` pushed,
+**not merged**. The workflow has never run on a GitHub runner with these changes.
+
+### Commits
+| commit | task | content |
+|---|---|---|
+| `e94d5d0` | – | manager notes 2026-11-09 + this spec |
+| `710b91b` | P0-9 | memoize `activeServicesOn` |
+| `039f09b` | P0-7 | night trips use the next day's calendar |
+| `b8ea0ae` | P0-9 | Tabule no longer stuck on loading |
+| `ec224f0` | P0-10 | neutral default routes and board stop |
+| `003a6b9` | P0-8 | message + orientation fallback outside the data |
+| `a41a204` | P0-2/3 | date window, canonical services, schema 2 |
+| `2748b98` | P0-1/4/6 | streaming filter, new guard, state file |
+| `03878c2` | P0-5 | `verify_network.js` independent of the snapshot |
+| `3ae4479` | P0-6 | workflow |
+| `1d5f013` | – | `scripts/phase0.test.js` |
+| (last) | – | this RESULT + changelog |
+
+`data/*` was not committed.
+
+### Measurements (local run, `--max-old-space-size=384 update_data.js --force`, 68.8 s)
+- Source: Last-Modified `Wed, 09 Dec 2026 22:22:33 GMT`, ZIP 145.7 MB. `calendar_dates.txt` is 249 MB
+  uncompressed, so the 250 MB buffer workaround would have broken too.
+- Filter: 1 653 of 10 053 trips; `stop_times` 16 236 869 rows read, 22 591 kept; no malformed rows.
+- Output: 97 237 B raw (previous build 3 246 619 B), 15 074 B gzip.
+- 22 lines, 148 stops, 199 patterns, 1 653 trips, 26 services.
+- `windowStart` 20261203, **`validUntil` 20261231** (the source has no 2027 data yet).
+- Peak RSS: `update_data.js` 204 MB, build 118 MB.
+- First render of Moje trasy, 2 cards (Krátká and Okružní → Tržnice, clock fixed to 10 Dec 08:00,
+  headless Chrome on this PC, median of 3, from `network.json` received to cards in the DOM):
+  **before 12 715 ms, after 24 ms**, 6+6 rows in both. A run with 4× CPU throttling (phone-like) was
+  stopped after about 11 minutes, still computing the old version, so there are no throttled numbers.
+- Old vs new data: identical trip counts on every date 10–31 Dec; 748 board/journey cases without a real
+  difference (3 mismatches were ties at the 10th board row).
+
+### Guard summary of the local run
+PASS, no guard warnings (the build warns that the `tesco` coordinate override is unused).
+Trips per date, previous = new: 10 Dec 922, 11 Dec 936, 12 Dec 589, 13 Dec 595, 14 Dec 918, 15 Dec 922,
+16 Dec 918. `verify_network.js`: 19 PASS, 0 FAIL.
+
+### Tests
+- `phase0.test.js`: 47/47 on the new build and on the old committed data.
+- Browser (headless Chrome, 390 px, new build): all 16 functional checks of verification step 4 pass.
+  0 console errors; one deprecation warning that predates this work (`apple-mobile-web-app-capable`).
+- Legacy suites (all exit 0), FAIL lines on the new data: `routing` 4, `timetable` 7, `journey` 25.
+  On the old data: 4 / 0 / 0, identical for the old and the new code, so the extra lines come from the
+  data window (hardcoded dates), not from code changes.
+
+### Own decisions / deviations from spec
+- Extra guard **failure**: the source has no timetable from today on. The previous data is kept, because
+  replacing it would only remove the weeks used as the „orientační“ fallback.
+- `verify_network.js`: representative weekday/Saturday = first of the next 21 days with ≥ 90 % of the
+  maximum trips (SKIP with a warning if none); backbone line counts aggregated over all matching
+  patterns; co-located and exception checks no longer require a non-zero count; honours `TODAY`.
+- Date helpers live in the new `scripts/pipeline_dates.js`; coverage logic (`dataRange`,
+  `referenceDate`, `dateCoverage`) lives in `timetable.js` so Node tests can reach it.
+- `journey.js`: the arrival gets the same night shift as the departure (rides such as 06:55 → 07:05 were
+  silently dropped before).
+- Nastavení parses the ISO `meta.generated`; the reset message now names „Nádraží–Centrum“.
+- The „served stops dropped“ warning compares stops served in the next 14 days.
+- Hledat shows the banner after submit (it only computes on submit).
+- Workflow: `checkout`/`setup-node` v7; 15-minute step timeout so that a hang counts as a failure;
+  explicit branch in `git pull --rebase` and `git push`; `GH_REPO` set for `gh`.
+- The run summary and the new log lines are in English.
+
+### Suggestions (not implemented)
+- **Year-end fallback — needs Joe's decision.** If the source never publishes 2027 data, the guard passes
+  until 31 Dec, then fails daily and keeps the last data. In January the stand-in day is: Mon → 28 Dec,
+  Tue → 29, Wed → 30, **Thu → 31 Dec (New Year's Eve, 768 trips, passes the 70 % rule)**, Sat → 26,
+  Sun → 27, and Fri → 18 Dec with today's build but **25 Dec (Christmas, 397 trips)** once the last build
+  before expiry only holds 24–31 Dec. Options: keep about 5 weeks of data when the source is about to end,
+  and/or never use 24 Dec – 1 Jan as a stand-in. The first one changes the „max 7 days back“ rule.
+- The spec's UI text reads „z čtvrtek 31. 12. 2026“, which is ungrammatical Czech. Possible wording:
+  „Orientačně podle jízdního řádu pro čtvrtek 31. 12. 2026 – …“.
+- When the stand-in day equals `validUntil`, next-morning trips are not shown; on the evening of 31 Dec
+  the next morning is empty without a banner.
+- Pre-existing: after midnight, trips of the previous service day that cross midnight are not shown.
+- `README.md` still says v0.2.0 — update when v0.3.0 is released.
+
+### What Joe must do next
+1. On the phone and the PC, back up the routes: Nastavení → Záloha a přenos → Exportovat → Kopírovat,
+   paste into a note. Browsers that never saved their own routes will show the new neutral default.
+2. GitHub → Actions → `update-data` → "Run workflow" → branch `fix/phase0-pipeline` → Run workflow.
+3. Expect a green run and a summary starting with `update-data: PASS`. Then the executor merges into
+   `main`, Joe runs the workflow once more on `main`, tests on the phone, and v0.3.0 gets tagged.
