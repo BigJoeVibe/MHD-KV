@@ -21,12 +21,98 @@ function isServiceActive(service, dateStr) {
   return service.d[dow] === 1;
 }
 
+const DAY_MIN = 1440;
+
+function addDays(dateStr, days) {
+  const dt = new Date(Number(dateStr.slice(0, 4)), Number(dateStr.slice(4, 6)) - 1, Number(dateStr.slice(6, 8)) + days);
+  const mm = String(dt.getMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getDate()).padStart(2, "0");
+  return `${dt.getFullYear()}${mm}${dd}`;
+}
+
+// Memoized per network object: one board card asks for the same date thousands of
+// times. Callers must treat the returned Set as READ-ONLY.
+const activeServicesCache = new WeakMap(); // net -> Map(dateStr -> Set)
+
 function activeServicesOn(net, dateStr) {
-  const active = new Set();
-  for (const serviceId in net.services) {
-    if (isServiceActive(net.services[serviceId], dateStr)) active.add(serviceId);
+  let byDate = activeServicesCache.get(net);
+  if (!byDate) { byDate = new Map(); activeServicesCache.set(net, byDate); }
+  let active = byDate.get(dateStr);
+  if (!active) {
+    active = new Set();
+    for (const serviceId in net.services) {
+      if (isServiceActive(net.services[serviceId], dateStr)) active.add(serviceId);
+    }
+    byDate.set(dateStr, active);
   }
   return active;
+}
+
+const tripsPerServiceCache = new WeakMap(); // net -> Map(serviceId -> number of trips)
+
+// Number of trips (all lines) that run on one date.
+function tripCountOn(net, dateStr) {
+  let perService = tripsPerServiceCache.get(net);
+  if (!perService) {
+    perService = new Map();
+    for (const patternId in net.trips) {
+      for (const trip of net.trips[patternId]) perService.set(trip[1], (perService.get(trip[1]) || 0) + 1);
+    }
+    tripsPerServiceCache.set(net, perService);
+  }
+  let n = 0;
+  for (const serviceId of activeServicesOn(net, dateStr)) n += perService.get(serviceId) || 0;
+  return n;
+}
+
+// Date range covered by the data. Schema 2 builds carry it in meta; an older cached
+// network.json does not, so validUntil is derived and windowStart stays null.
+function dataRange(net) {
+  const meta = net.meta || {};
+  let validUntil = meta.validUntil || null;
+  if (!validUntil) {
+    for (const serviceId in net.services) {
+      const s = net.services[serviceId];
+      if (s.e && (!validUntil || s.e > validUntil)) validUntil = s.e;
+      for (const d of s.add) if (!validUntil || d > validUntil) validUntil = d;
+    }
+  }
+  return { windowStart: meta.windowStart || null, validUntil };
+}
+
+// Stand-in for a date beyond the data: the latest date <= validUntil with the same
+// weekday whose trip count is >= 70 % of the median of same-weekday dates in the window
+// (skips holidays such as 25 Dec). If none qualifies, the latest same-weekday date with
+// any trips. Returns null when there is no such date at all.
+function referenceDate(net, dateStr) {
+  const { windowStart, validUntil } = dataRange(net);
+  if (!validUntil) return null;
+  const start = windowStart || addDays(validUntil, -55); // pre-schema-2 data: look 8 weeks back
+  const weekday = (d) => new Date(Number(d.slice(0, 4)), Number(d.slice(4, 6)) - 1, Number(d.slice(6, 8))).getDay();
+  let d = validUntil;
+  while (weekday(d) !== weekday(dateStr)) d = addDays(d, -1);
+  const days = []; // latest first, only dates with traffic
+  for (; d >= start; d = addDays(d, -7)) {
+    const n = tripCountOn(net, d);
+    if (n > 0) days.push({ date: d, n });
+  }
+  if (days.length === 0) return null;
+  const sorted = days.map((x) => x.n).sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  return (days.find((x) => x.n >= 0.7 * median) || days[0]).date;
+}
+
+// What the UI should do with a selected date:
+//   ok     -> compute for `date`
+//   tooOld -> before the data window, nothing to compute
+//   beyond -> after validUntil; compute for the stand-in `date` (may be null) and say so
+function dateCoverage(net, dateStr) {
+  const { windowStart, validUntil } = dataRange(net);
+  if (!/^\d{8}$/.test(dateStr)) return { status: "ok", date: dateStr, validUntil };
+  if (windowStart && dateStr < windowStart) return { status: "tooOld", date: null, validUntil };
+  if (validUntil && dateStr > validUntil) return { status: "beyond", date: referenceDate(net, dateStr), validUntil };
+  return { status: "ok", date: dateStr, validUntil };
 }
 
 function patternDeparturesOn(net, patternId, dateStr) {
@@ -120,7 +206,8 @@ function nextDepartures(net, stopIdOrName, dateStr, nowMin, opts = {}) {
   const results = [];
   if (!stopId) return results;
 
-  const active = activeServicesOn(net, dateStr);
+  const activeToday = activeServicesOn(net, dateStr);
+  const activeTomorrow = nowMin >= 1080 ? activeServicesOn(net, addDays(dateStr, 1)) : null;
 
   for (const patternId in net.patterns) {
     const pattern = net.patterns[patternId];
@@ -130,14 +217,19 @@ function nextDepartures(net, stopIdOrName, dateStr, nowMin, opts = {}) {
     const trips = net.trips[patternId] || [];
     for (const trip of trips) {
       const [startMin, serviceId, tripOffs] = trip;
-      if (!active.has(serviceId)) continue;
       // Pozor: ~45 % spoju ma vlastni "offs" (spicka/sedlo se lisi od sablony
       // patternu) — 3. prvek tripu. Kdyz chybi, pouzit sablonu pattern.off.
       const offset = (tripOffs || pattern.off)[stopIndex];
       let depMin = startMin + offset;
       // Noční přesah (linka 51 a pod.) — konvence z CLAUDE.md getUpcomingDepartures:
       // kolem půlnoci se pozdní odjezd počítá vůči "dnešku" i po přechodu do dalšího dne.
-      if (nowMin >= 1080 && depMin < 420) depMin += 1440;
+      // A trip shifted to the next day runs on TOMORROW's calendar, not today's.
+      let active = activeToday;
+      if (nowMin >= 1080 && depMin < 420) {
+        depMin += DAY_MIN;
+        active = activeTomorrow;
+      }
+      if (!active.has(serviceId)) continue;
       if (depMin >= nowMin) {
         results.push({ line: pattern.line, headsign: pattern.headsign, patternId, stopIndex, depMin });
       }
@@ -150,7 +242,8 @@ function nextDepartures(net, stopIdOrName, dateStr, nowMin, opts = {}) {
 
 const MHDTimetable = {
   isServiceActive, activeServicesOn, patternDeparturesOn, nextDepartures,
-  resolveStopIds, boardDepartures, matchStopNames, normalizeName, normalizeLoose
+  resolveStopIds, boardDepartures, matchStopNames, normalizeName, normalizeLoose,
+  addDays, tripCountOn, dataRange, referenceDate, dateCoverage
 };
 
 if (typeof module !== "undefined" && module.exports) module.exports = MHDTimetable;

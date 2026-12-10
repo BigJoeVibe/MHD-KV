@@ -9,26 +9,16 @@
 const routing = (typeof require !== "undefined" && typeof module !== "undefined") ? require("./routing.js") : window.MHDRouting;
 const timetable = (typeof require !== "undefined" && typeof module !== "undefined") ? require("./timetable.js") : window.MHDTimetable;
 const { search, resolveStopId } = routing;
-const { activeServicesOn } = timetable;
+const { activeServicesOn, addDays } = timetable;
 
 const DAY_MIN = 1440;
-
-function addDays(dateStr, days) {
-  const y = Number(dateStr.slice(0, 4));
-  const m = Number(dateStr.slice(4, 6)) - 1;
-  const d = Number(dateStr.slice(6, 8));
-  const dt = new Date(y, m, d + days);
-  const yy = dt.getFullYear();
-  const mm = String(dt.getMonth() + 1).padStart(2, "0");
-  const dd = String(dt.getDate()).padStart(2, "0");
-  return `${yy}${mm}${dd}`;
-}
 
 // Nocni prevod (stejne pravidlo jako v timetable.js nextDepartures): kdyz uz je
 // vecer (nowMin >= 1080) a cas padne do rana (raw < 420), bere se jako "dnesni
 // noc pokracujici zitra" -> +1440, aby slo srovnavat na jedne ose s nowMin.
-function nightAdjust(nowMin, raw) {
-  return nowMin >= 1080 && raw < 420 ? raw + DAY_MIN : raw;
+// Returns the shift itself: a shifted trip must be checked against TOMORROW's calendar.
+function nightShift(nowMin, raw) {
+  return nowMin >= 1080 && raw < 420 ? DAY_MIN : 0;
 }
 
 function stopOffsets(net, patternId, trip) {
@@ -42,7 +32,8 @@ function tripTimes(net, patternId, trip, idxFrom, idxTo) {
 }
 
 function directItineraries(net, leg, dateStr, nowMin, maxDep) {
-  const active = activeServicesOn(net, dateStr);
+  const activeToday = activeServicesOn(net, dateStr);
+  const activeTomorrow = nowMin >= 1080 ? activeServicesOn(net, addDays(dateStr, 1)) : null;
   const trips = net.trips[leg.patternId] || [];
   // leg.fromIdx/leg.toIdx prijdou primo z routing.js (search()) — presna pozice
   // v ramci patternu, i pro smyckove patterny se 2 vyskyty stejne zastavky.
@@ -50,15 +41,17 @@ function directItineraries(net, leg, dateStr, nowMin, maxDep) {
   const out = [];
 
   for (const trip of trips) {
-    if (!active.has(trip[1])) continue;
     const [depRaw, arrRaw] = tripTimes(net, leg.patternId, trip, idxFrom, idxTo);
-    const depMin = nightAdjust(nowMin, depRaw);
+    const shift = nightShift(nowMin, depRaw);
+    if (!(shift ? activeTomorrow : activeToday).has(trip[1])) continue;
+    const depMin = depRaw + shift;
     if (depMin < nowMin) continue;
     // Perf (J7-P1 STEP 1a): usek okna se ridi az z planJourney (zebrik sirsich
     // oken) — nema smysl stavet itinerare, ktere zaruceni spadnou mimo aktualni
     // pokus. maxDep == null (posledni prazdny stupen zebriku) = bez omezeni.
     if (maxDep != null && depMin > maxDep) continue;
-    const arrMin = nightAdjust(nowMin, arrRaw);
+    // Same shift as the departure, so a 06:55 -> 07:05 ride keeps arrMin > depMin.
+    const arrMin = arrRaw + shift;
 
     out.push({
       transfers: 0,
@@ -75,35 +68,33 @@ function directItineraries(net, leg, dateStr, nowMin, maxDep) {
 
 function transferItineraries(net, variant, dateStr, nowMin, minTransfer, maxDep) {
   const [leg1, leg2] = variant.legs;
-  const active1 = activeServicesOn(net, dateStr);
   const trips1 = net.trips[leg1.patternId] || [];
   const [idxFrom1, idxT1] = [leg1.fromIdx, leg1.toIdx];
   const [idxT2, idxB2] = [leg2.fromIdx, leg2.toIdx];
   const trips2 = net.trips[leg2.patternId] || [];
   const out = [];
 
-  // Cache aktivnich sluzeb per kalendarni den — dep2 (viz nize) muze pro ruzne
-  // spoje 2. nohy padnout na ruzne kalendarni dny, activeServicesOn se pak muze
-  // pro stejny den volat vicekrat.
-  const activeCache = new Map();
-  function activeOn(d) {
-    if (!activeCache.has(d)) activeCache.set(d, activeServicesOn(net, d));
-    return activeCache.get(d);
+  // Services running `k` days after dateStr — every +1440 shift below moves the trip
+  // to the next calendar day, and it has to run on THAT day.
+  const dayCache = [];
+  function activeAfter(k) {
+    return dayCache[k] || (dayCache[k] = activeServicesOn(net, k === 0 ? dateStr : addDays(dateStr, k)));
   }
 
   for (const trip1 of trips1) {
-    if (!active1.has(trip1[1])) continue;
     const [dep1Raw, arr1Raw] = tripTimes(net, leg1.patternId, trip1, idxFrom1, idxT1);
 
     // Monotonni osa (FIX-A): dep1 = prvni odjezd >= nowMin (posun o cele dny,
     // dokud neplati). arr1 dopocitan z rozdilu offsetu, takze arr1 >= dep1 vzdy
     // z konstrukce (offy podel patternu jsou neklesajici).
     let dep1 = dep1Raw;
-    while (dep1 < nowMin) dep1 += DAY_MIN;
+    let days1 = 0;
+    while (dep1 < nowMin) { dep1 += DAY_MIN; days1++; }
     // Perf (J7-P1 STEP 1a): kdyz uz leg1 odjizdi po hranici okna, cely vnitrni
     // trip2 cyklus (nejdrazsi cast — az O(trips2) na kazdy trip1) je zbytecny,
     // vysledek by stejne spadl mimo aktualni pokus zebriku.
     if (maxDep != null && dep1 > maxDep) continue;
+    if (!activeAfter(days1).has(trip1[1])) continue;
     const arr1 = dep1 + (arr1Raw - dep1Raw);
 
     let best = null;
@@ -114,14 +105,13 @@ function transferItineraries(net, variant, dateStr, nowMin, minTransfer, maxDep)
       // Nejblizsi odjezd 2. nohy na stejne ose >= arr1 + minTransfer (posun o
       // cele dny, dokud neplati) — nahrazuje puvodni dateStr2/dayOffset2/nightAdjust patchwork.
       let dep2 = dep2Raw;
-      while (dep2 < arr1 + minTransfer) dep2 += DAY_MIN;
+      let days2 = 0;
+      while (dep2 < arr1 + minTransfer) { dep2 += DAY_MIN; days2++; }
 
       // Aktivni sluzby 2. nohy se posuzuji pro kalendarni den, na ktery dep2
       // realne padne (muze byt ruzny spoj od spoje — proto kontrola az tady, ne
       // jednou pred smyckou).
-      const dayOffset2 = Math.floor(dep2 / DAY_MIN);
-      const dateStr2 = dayOffset2 === 0 ? dateStr : addDays(dateStr, dayOffset2);
-      if (!activeOn(dateStr2).has(trip2[1])) continue;
+      if (!activeAfter(days2).has(trip2[1])) continue;
 
       if (!best || dep2 < best.dep2) {
         const arr2 = dep2 + (arr2Raw - dep2Raw);

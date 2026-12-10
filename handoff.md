@@ -13,6 +13,8 @@
 > neutral default routes (2B), and for dates beyond the data: honest message **and** an
 > "orientační" fallback (3A+B).
 
+> 🟢 **2026-12-10 manager review: APPROVED. Before merging do P0-11 + P0-12 — see "MANAGER REVIEW" at the end.**
+
 > **Handoff for the executor.** Implement per the bullets, **nothing beyond the spec** (ideas →
 > `RESULT` → "Suggestions"). You do the git. Small commits, one concern per commit.
 
@@ -216,10 +218,152 @@ attribution footer, PWA/offline, GPS.
 ---
 
 ## RESULT (executor fills in)
+
+**Status 2026-12-10:** all P0 tasks implemented and verified locally, branch `fix/phase0-pipeline` pushed,
+**not merged**. The workflow has never run on a GitHub runner with these changes.
+
+### Commits
+| commit | task | content |
+|---|---|---|
+| `e94d5d0` | – | manager notes 2026-11-09 + this spec |
+| `710b91b` | P0-9 | memoize `activeServicesOn` |
+| `039f09b` | P0-7 | night trips use the next day's calendar |
+| `b8ea0ae` | P0-9 | Tabule no longer stuck on loading |
+| `ec224f0` | P0-10 | neutral default routes and board stop |
+| `003a6b9` | P0-8 | message + orientation fallback outside the data |
+| `a41a204` | P0-2/3 | date window, canonical services, schema 2 |
+| `2748b98` | P0-1/4/6 | streaming filter, new guard, state file |
+| `03878c2` | P0-5 | `verify_network.js` independent of the snapshot |
+| `3ae4479` | P0-6 | workflow |
+| `1d5f013` | – | `scripts/phase0.test.js` |
+| (last) | – | this RESULT + changelog |
+
+`data/*` was not committed.
+
+### Measurements (local run, `--max-old-space-size=384 update_data.js --force`, 68.8 s)
+- Source: Last-Modified `Wed, 09 Dec 2026 22:22:33 GMT`, ZIP 145.7 MB. `calendar_dates.txt` is 249 MB
+  uncompressed, so the 250 MB buffer workaround would have broken too.
+- Filter: 1 653 of 10 053 trips; `stop_times` 16 236 869 rows read, 22 591 kept; no malformed rows.
+- Output: 97 237 B raw (previous build 3 246 619 B), 15 074 B gzip.
+- 22 lines, 148 stops, 199 patterns, 1 653 trips, 26 services.
+- `windowStart` 20261203, **`validUntil` 20261231** (the source has no 2027 data yet).
+- Peak RSS: `update_data.js` 204 MB, build 118 MB.
+- First render of Moje trasy, 2 cards (Krátká and Okružní → Tržnice, clock fixed to 10 Dec 08:00,
+  headless Chrome on this PC, median of 3, from `network.json` received to cards in the DOM):
+  **before 12 715 ms, after 24 ms**, 6+6 rows in both. A run with 4× CPU throttling (phone-like) was
+  stopped after about 11 minutes, still computing the old version, so there are no throttled numbers.
+- Old vs new data: identical trip counts on every date 10–31 Dec; 748 board/journey cases without a real
+  difference (3 mismatches were ties at the 10th board row).
+
+### Guard summary of the local run
+PASS, no guard warnings (the build warns that the `tesco` coordinate override is unused).
+Trips per date, previous = new: 10 Dec 922, 11 Dec 936, 12 Dec 589, 13 Dec 595, 14 Dec 918, 15 Dec 922,
+16 Dec 918. `verify_network.js`: 19 PASS, 0 FAIL.
+
+### Tests
+- `phase0.test.js`: 47/47 on the new build and on the old committed data.
+- Browser (headless Chrome, 390 px, new build): all 16 functional checks of verification step 4 pass.
+  0 console errors; one deprecation warning that predates this work (`apple-mobile-web-app-capable`).
+- Legacy suites (all exit 0), FAIL lines on the new data: `routing` 4, `timetable` 7, `journey` 25.
+  On the old data: 4 / 0 / 0, identical for the old and the new code, so the extra lines come from the
+  data window (hardcoded dates), not from code changes.
+
+### Own decisions / deviations from spec
+- Extra guard **failure**: the source has no timetable from today on. The previous data is kept, because
+  replacing it would only remove the weeks used as the „orientační“ fallback.
+- `verify_network.js`: representative weekday/Saturday = first of the next 21 days with ≥ 90 % of the
+  maximum trips (SKIP with a warning if none); backbone line counts aggregated over all matching
+  patterns; co-located and exception checks no longer require a non-zero count; honours `TODAY`.
+- Date helpers live in the new `scripts/pipeline_dates.js`; coverage logic (`dataRange`,
+  `referenceDate`, `dateCoverage`) lives in `timetable.js` so Node tests can reach it.
+- `journey.js`: the arrival gets the same night shift as the departure (rides such as 06:55 → 07:05 were
+  silently dropped before).
+- Nastavení parses the ISO `meta.generated`; the reset message now names „Nádraží–Centrum“.
+- The „served stops dropped“ warning compares stops served in the next 14 days.
+- Hledat shows the banner after submit (it only computes on submit).
+- Workflow: `checkout`/`setup-node` v7; 15-minute step timeout so that a hang counts as a failure;
+  explicit branch in `git pull --rebase` and `git push`; `GH_REPO` set for `gh`.
+- The run summary and the new log lines are in English.
+
+### Suggestions (not implemented)
+- **Year-end fallback — needs Joe's decision.** If the source never publishes 2027 data, the guard passes
+  until 31 Dec, then fails daily and keeps the last data. In January the stand-in day is: Mon → 28 Dec,
+  Tue → 29, Wed → 30, **Thu → 31 Dec (New Year's Eve, 768 trips, passes the 70 % rule)**, Sat → 26,
+  Sun → 27, and Fri → 18 Dec with today's build but **25 Dec (Christmas, 397 trips)** once the last build
+  before expiry only holds 24–31 Dec. Options: keep about 5 weeks of data when the source is about to end,
+  and/or never use 24 Dec – 1 Jan as a stand-in. The first one changes the „max 7 days back“ rule.
+- The spec's UI text reads „z čtvrtek 31. 12. 2026“, which is ungrammatical Czech. Possible wording:
+  „Orientačně podle jízdního řádu pro čtvrtek 31. 12. 2026 – …“.
+- When the stand-in day equals `validUntil`, next-morning trips are not shown; on the evening of 31 Dec
+  the next morning is empty without a banner.
+- Pre-existing: after midnight, trips of the previous service day that cross midnight are not shown.
+- `README.md` still says v0.2.0 — update when v0.3.0 is released.
+
+### What Joe must do next
+1. On the phone and the PC, back up the routes: Nastavení → Záloha a přenos → Exportovat → Kopírovat,
+   paste into a note. Browsers that never saved their own routes will show the new neutral default.
+2. GitHub → Actions → `update-data` → "Run workflow" → branch `fix/phase0-pipeline` → Run workflow.
+3. Expect a green run and a summary starting with `update-data: PASS`. Then the executor merges into
+   `main`, Joe runs the workflow once more on `main`, tests on the phone, and v0.3.0 gets tagged.
+
+---
+
+## MANAGER REVIEW (2026-12-10) — APPROVED, plus 2 small additions before merge
+
+**Verdict: approved, no blockers.** Reviewed by the manager: app diff (night shift in `timetable.js` /
+`journey.js`, `dateCoverage`/`referenceDate`, UI banner/orient/Tabule/defaults), `phase0.test.js` 47/47,
+`verify_network.js` 19/19. Independent pipeline review: full `main()` end-to-end on a synthetic national
+feed rebuilt from the committed data (BOM, CRLF, quoted fields, noise rows) -> identical trips stop by stop
+for every date 3-31 Dec (0 differences); memory flat (~115 MB peak with a 4x larger feed); edge-case feed
+(column order, embedded commas/quotes, d=null, zero mask, future-only service) OK; self-check mutation
+exits 1; guard failure and download failure restore network.json and do not write the state file; skip
+path writes `lastChecked`; `actions/checkout` and `actions/setup-node` v7 tags exist; `git pull --rebase`
++ push to the feature branch works. Good work.
+
+**Joe's decisions (2026-12-10):** year-end fallback = option 1 (wait; no extra history), made safe by
+P0-11 below. Label wording = P0-12.
+
+### P0-11 Expiry must never be silent (`scripts/update_data.js`, workflow)
+- **Skip path** ("source unchanged"): if `dataRange(current network.json).validUntil < today` -> exit 1
+  with a summary line `data expired on {validUntil}`, so the failure issue opens (today it would "succeed"
+  and even close the issue).
+- **Every successful run (build or skip):** compute `expiring = validUntil < today + 7`. Write
+  `expiring=true|false` and `valid_until=YYYYMMDD` to `$GITHUB_OUTPUT` (when set). Workflow step (after
+  the commit step, `if: success()`): if expiring -> open or update (comment) ONE issue labelled
+  `data-expiring`, title `Jízdní řád v aplikaci končí {d. m. yyyy}`, body with validUntil and run URL.
+  If not expiring and such an issue is open -> close it with a comment. Same `gh` pattern as the
+  failure issue (label create `|| true`). This does **not** fail the run.
+- The "source has no timetable from today on" failure path stays as is (failure issue opens daily).
+- Tests in `phase0.test.js`: skip path with validUntil < today -> exit code 1; `expiring` true/false at
+  the boundary (today+6 vs today+7).
+
+### P0-12 Wording of the "orientační" label (`index_raw.html`, copy to `index.html`)
+Exact text: `Orientačně podle jízdního řádu ze dne {d. m. yyyy} ({weekday}) – skutečné časy se mohou lišit, ověřte na dpkv.cz.`
+`{weekday}` = nominative lowercase from `CZ_DAYS` (e.g. `čtvrtek`). Reason: "z / pro + weekday" needs
+declension (středu, sobotu, neděli); this form avoids it.
+
+### Deferred to Phase 1 — do NOT do now (manager logged them in TASK.md)
+`accept_drop` workflow input for a legitimate large cut (S2); parser NITs (stray quote gluing lines,
+skipped-row counts into the summary + limit, stop_times header from `head`, restore-vs-delete
+inconsistency when prev is unparsable, compute "today" once, `direction_id` optional); 31 Dec evening
+shows an empty next morning without a banner; after midnight, trips of the previous service day that
+cross midnight are not shown; README version.
+
+### Then — rollout CHANGED (manager, 2026-12-10 20:45): Joe does nothing unless strictly necessary
+1. Implement P0-11 + P0-12 on `fix/phase0-pipeline` (2 commits), run `phase0.test.js` + `verify_network.js`, push.
+2. **Skip the branch run.** Merge `fix/phase0-pipeline` into `main` yourself (`git pull --rebase` on main
+   first; on a conflict in `data/*` take main's version — the branch has no data commits). Push `main`.
+   Safe: the new app code handles the old schema-1 `network.json` (tests pass on it), and a failing data
+   run keeps the old data and opens an issue.
+3. Trigger the data run yourself if possible: `gh auth status`; if `gh` is installed and authenticated,
+   `gh workflow run update-data.yml --ref main`, then `gh run watch` and `gh run view --log-failed` on
+   failure. Do NOT install or log in to `gh` (that would need Joe). If `gh` is unavailable, the nightly
+   schedule (03:00 UTC) runs it; the manager checks the result in the morning.
+4. If the run is green: tag `v0.3.0` (`git tag v0.3.0 && git push origin v0.3.0`) and bump README to v0.3.0.
+   If it fails: do not retry blindly — paste the failing log lines into the addendum and stop.
+5. Fill **RESULT — addendum** below (5–8 lines: commits, tests, merge commit, run result/URL or "left to the schedule").
+
+## RESULT — addendum (executor fills in)
 - Commits:
-- Measurements (size raw/gzip, counts, windowStart, validUntil, per-day trips, peak memory, render ms):
-- Guard summary of the local run:
-- Legacy test FAIL counts (expected):
-- Own decisions / deviations from spec:
-- Suggestions (not implemented):
-- What Joe must do next (workflow run on branch, test on phone):
+- Tests:
+- Notes:
