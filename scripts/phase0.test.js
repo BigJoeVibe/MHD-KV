@@ -1,6 +1,6 @@
 // Phase 0 tests: night-trip calendar, data coverage / fallback day, canonical services,
-// guard, CSV parsing. Synthetic fixtures plus checks against data/network.json with dates
-// derived from the data. Run: node scripts/phase0.test.js  (exit code 1 on any failure)
+// guard, CSV parsing. Synthetic fixtures plus checks against the frozen network fixture with
+// dates derived from the data. Run: node scripts/phase0.test.js  (exit code 1 on any failure)
 
 const fs = require("fs");
 const os = require("os");
@@ -65,8 +65,8 @@ check(evening.length > 0 && evening[0].legs[0].depMin === 1717,
   "transfer rolled to the next morning is checked against that day (Thu 08:00 -> Fri 04:37)");
 
 // --- Night trips: real data ------------------------------------------------
-console.log("\n--- Night trips: data/network.json ---");
-const net = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "data", "network.json"), "utf8"));
+console.log("\n--- Night trips: network fixture ---");
+const { net } = require("./fixtures/load.js");
 const { windowStart, validUntil } = T.dataRange(net);
 const firstDay = windowStart || T.addDays(validUntil, -27);
 const friday = dateRange(firstDay, T.addDays(validUntil, -1)).find((d) => weekdayIndex(d) === 4);
