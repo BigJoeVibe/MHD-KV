@@ -7,7 +7,7 @@ Backlog byl přesunut do `TASK.md`.
 
 ---
 
-## 2026-12-10 — v0.3.0 (Phase 0 "Rescue": data pipeline + app correctness) — on branch, not live yet
+## 2026-12-10 — v0.3.0 (Phase 0 "Rescue": data pipeline + app correctness) — merged to `main`, first data run pending
 
 - **Nightly data update fixed** (failing since 2026-11-29, out of memory): every file of the national feed is
   streamed, only trips running from today−7 are kept and identical calendars are merged. `network.json`
@@ -17,8 +17,9 @@ Backlog byl přesunut do `TASK.md`.
 - **App:** trips after midnight follow the next day's calendar; dates past the end of the timetable show a
   message plus „orientační“ results; Tabule no longer stays on loading; neutral default routes (saved routes
   are untouched).
-- **Waiting for:** a green workflow run on `fix/phase0-pipeline`, then the merge into `main`. The legacy test
-  suites print FAIL on the new data (hardcoded dates, Phase 1).
+- **After review:** an expired timetable now fails the run and an issue warns 7 days ahead; new wording of the
+  „orientační“ label. The tag `v0.3.0` waits for the first green data run. The legacy test suites print FAIL
+  on the new data (hardcoded dates, Phase 1).
 
 ## 2026-11-09 — data pipeline (verze appky beze změny, 0.2.0)
 

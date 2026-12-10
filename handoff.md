@@ -364,6 +364,14 @@ cross midnight are not shown; README version.
 5. Fill **RESULT — addendum** below (5–8 lines: commits, tests, merge commit, run result/URL or "left to the schedule").
 
 ## RESULT — addendum (executor fills in)
-- Commits:
-- Tests:
-- Notes:
+- Commits: `5822005` review notes · `e0beb4a` P0-11 · `bc15f7f` P0-12 · merge `69fd809` (`--no-ff`) pushed to `main`
+  2026-12-10 20:48 CET, no `data/*` changes. Live site checked: all tabs render, no errors, still the data of 28 Nov.
+- Tests: `phase0.test.js` 54/54 and `verify_network.js` 19/19 on old and new data; the issue steps' shell run
+  locally with a fake `gh`; new code on the **old** data in headless Chrome: 16 functional checks pass, first
+  render of Moje trasy 19.3 s (old code) -> 0.13 s.
+- Data run: **left to the schedule** (`gh` not installed). The workflow has not run on a GitHub runner yet.
+- **Do not expect it in the morning:** scheduled runs start late. Over the last two weeks they started between
+  01:54 and 20:44 UTC, mostly 11:30–18:00. Today's run (17:54 UTC, failed) was before the merge, so the next one is
+  due 11 Dec, probably in the CET afternoon. "Run workflow" on `main` would run it at once.
+- Pending after the first green run: tag `v0.3.0` + README version. If it fails, the old data stays and the issue
+  „Obnova dat selhala“ opens.
