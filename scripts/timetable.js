@@ -6,7 +6,7 @@
 (function () {
 
 const routing = (typeof require !== "undefined" && typeof module !== "undefined") ? require("./routing.js") : window.MHDRouting;
-const { resolveStopId } = routing;
+const { resolveStopId, normalizeName, normalizeLoose } = routing;
 
 function isServiceActive(service, dateStr) {
   if (service.rem.includes(dateStr)) return false;
@@ -126,19 +126,6 @@ function patternDeparturesOn(net, patternId, dateStr) {
   return startMins;
 }
 
-// Same matching rule as routing.js resolveStopId (prefix-strip + trim + lowercase),
-// duplicated here on purpose — routing.js is off-limits for this handoff and does not
-// export normalizeName.
-function normalizeName(name) {
-  return name.replace(/^Karlovy Vary,/, "").trim().toLowerCase();
-}
-
-// Diacritics-stripped normalizeName, for a second-pass fallback ONLY (STEP C1) — see
-// routing.js's copy of the same helper for why the exact pass must stay untouched.
-function normalizeLoose(name) {
-  return normalizeName(name).normalize("NFD").replace(/[̀-ͯ]/g, "");
-}
-
 // Unlike resolveStopId (first match only), returns EVERY stop id sharing the name —
 // e.g. "Lázně I" is split across S63 (lines 2/11/52) and S143 (line 20 only).
 function resolveStopIds(net, stopIdOrName) {
@@ -221,8 +208,7 @@ function nextDepartures(net, stopIdOrName, dateStr, nowMin, opts = {}) {
       // patternu) — 3. prvek tripu. Kdyz chybi, pouzit sablonu pattern.off.
       const offset = (tripOffs || pattern.off)[stopIndex];
       let depMin = startMin + offset;
-      // Noční přesah (linka 51 a pod.) — konvence z CLAUDE.md getUpcomingDepartures:
-      // kolem půlnoci se pozdní odjezd počítá vůči "dnešku" i po přechodu do dalšího dne.
+      // Noční přesah (linka 51 a pod.): kolem půlnoci se pozdní odjezd počítá vůči "dnešku" i po přechodu do dalšího dne.
       // A trip shifted to the next day runs on TOMORROW's calendar, not today's.
       let active = activeToday;
       if (nowMin >= 1080 && depMin < 420) {

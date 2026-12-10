@@ -5,9 +5,9 @@
 const path = require("path");
 const net = require(path.join(__dirname, "..", "data", "network.json"));
 const { stopsAfter, resolveStopId, coLocatedGroups } = require("./routing.js");
-const { nextDepartures, tripCountOn, dataRange } = require("./timetable.js");
+const { nextDepartures, tripCountOn, dataRange, addDays, isServiceActive } = require("./timetable.js");
 const { planJourney } = require("./journey.js");
-const { addDays, isServiceActive, todayStr, weekdayIndex } = require("./pipeline_dates.js");
+const { todayStr, weekdayIndex } = require("./pipeline_dates.js");
 
 let passCount = 0;
 let failCount = 0;
