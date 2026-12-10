@@ -897,9 +897,9 @@ const TRANSFER_MODE_LABELS = {
   all: 'Všechny'
 };
 const DEFAULT_ROUTE_GROUPS = [
-  { name: 'Domov–Centrum', pairs: [
-    { from: 'Krátká', to: 'Tržnice', transfers: 'default' },
-    { from: 'Okružní', to: 'Tržnice', transfers: 'default' }
+  { name: 'Nádraží–Centrum', pairs: [
+    { from: 'Horní nádraží', to: 'Tržnice', transfers: 'default' },
+    { from: 'Dolní nádraží', to: 'Tržnice', transfers: 'default' }
   ] }
 ];
 
@@ -958,7 +958,7 @@ let routeGroupReversed = {}; // groupIndex -> bool (Tam/Zpět)
 const boardCache = new Map(); // "mode|from|to|date|nowMin" -> planBoard() rows, viz 2c; cleared on any settings/routes change
 
 // J7-P2: "Tabule" — vybrana zastavka, jen pro session (localStorage az s cloud ukladanim).
-let boardStop = 'Krátká';
+let boardStop = 'Tržnice';
 
 fetch('data/network.json')
   .then(r => { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
@@ -1992,7 +1992,7 @@ function resetRoutes() {
   routeGroups = defaultRouteGroups();
   pendingResetRoutes = false;
   saveRoutes();
-  settingsMessage = 'Moje trasy obnovené na výchozí (Domov–Centrum).';
+  settingsMessage = 'Moje trasy obnovené na výchozí (Nádraží–Centrum).';
   renderSettingsKeepBoxes();
 }
 
