@@ -3,13 +3,10 @@
 Jen otevřená práce. Stav projektu: `STATUS.md`. Hotové a historické sekce (J1–J8, UI-1/2, FIX-DIRECT, Fáze 0):
 `docs/archive/TASK_2026-12-10.md`. Přeplánování zapisuj s datem.
 
-## ⭐ TEĎ — Fáze 1 „Kvalita a úklid" (v0.4.0), zadáno 10. 12. 2026 → `handoff.md`
+## TEĎ
 
-Rozhodnutí Joe 10. 12.: 1A celý balík · 2A mazání souborů ano · 3A noreply e-mail · 4A Tabule si pamatuje zastávku.
-Obsah: tag v0.3.0 · banner zastaralých dat · hláška u zmizelé zastávky · „Zkusit znovu" · čas Europe/Prague ·
-okraje kolem půlnoci · escapování textů z dat · paměť Tabule · `accept_drop` · drobnosti parseru · testy nad fixture
-+ CI · úklid (jeden `index.html`, mrtvý kód F1, `Linka3.pdf`, `proto_routing.py`) · atribuce · souřadnice z OSM ·
-soukromí (dokumenty bez „domovských" zastávek, noreply e-mail).
+- Fáze 1 (v0.4.0) hotová 10. 12. 2026. Zbývá: tag `v0.4.0` po prvním zeleném datovém běhu.
+- Drobnosti z RESULT Fáze 1: předchozí den po půlnoci i pro 2. nohu přestupu · odstranit nepoužitý override `tesco` · Tabule zastávka do Exportu/Importu · v `docs/DATA_SOURCES.md` popsat `accept_drop` a smazat zmínky o `DATA.routes`.
 
 ## PŘÍŠTĚ — Fáze 2 „Funkce"
 

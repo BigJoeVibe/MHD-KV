@@ -1,11 +1,11 @@
 # STATUS — MHD KV „Jedeme MHD"
 
 Jediný zdroj pravdy o aktuálním stavu. Manager aktualizuje po každém uzavřeném kroku (max. ~60 řádků).
-**Stav k 10. 12. 2026 (večer).**
+**Stav k 10. 12. 2026 (21:45).**
 
 ## Nasazeno
 
-- **Verze:** v0.3.0 (Fáze 0 „Záchrana", sloučeno do `main` 10. 12. 2026 20:48). Tag `v0.3.0` — viz Fáze 1, krok P1-0.
+- **Verze:** v0.4.0 (Fáze 1 „Kvalita a úklid", sloučeno do `main` 10. 12. 2026 21:30, merge `ba65290`). Tag `v0.3.0` hotový; **tag `v0.4.0` čeká na první zelený datový běh po sloučení.**
 - **Data:** první zelený běh nové obnovy #142 (10. 12. 20:54): `network.json` 97 kB (dřív 3,2 MB), 22 linek,
   148 zastávek, 1 653 spojů, 26 kalendářů, okno 3. 12. – **31. 12. 2026**. Zdroj z 9. 12. 2026.
 - **Výkon:** první vykreslení Moje trasy na PC 0,13 s (dřív 12–20 s). Telefon zatím neověřen.
@@ -19,8 +19,7 @@ Jediný zdroj pravdy o aktuálním stavu. Manager aktualizuje po každém uzavř
 
 ## Rozpracováno
 
-- **Fáze 1 „Kvalita a úklid" (v0.4.0)** — zadáno 10. 12. 2026, spec v `handoff.md`. Rozhodnutí Joe: 1A celý balík,
-  2A mazání souborů ano, 3A noreply e-mail, 4A Tabule si pamatuje zastávku.
+- Nic. Fáze 1 hotová a zrevidovaná 10. 12. (testy 6/6, verify 19/19, CI zelené). Zbývá tag `v0.4.0` (po zeleném datovém běhu) + commit úpravy archivu (soukromí).
 
 ## Čeká na Joea (nic nezbytného)
 
