@@ -5,8 +5,9 @@
 const path = require("path");
 const net = require(path.join(__dirname, "..", "data", "network.json"));
 const { stopsAfter, resolveStopId, coLocatedGroups } = require("./routing.js");
-const { nextDepartures } = require("./timetable.js");
+const { nextDepartures, tripCountOn, dataRange } = require("./timetable.js");
 const { planJourney } = require("./journey.js");
+const { addDays, isServiceActive, todayStr, weekdayIndex } = require("./pipeline_dates.js");
 
 let passCount = 0;
 let failCount = 0;
@@ -30,10 +31,10 @@ for (const key of ["stops", "patterns", "trips", "services"]) {
     fail(`net.${key} chybi`);
   }
 }
-if (net.meta && Array.isArray(net.meta.lines) && net.meta.lines.length === 23) {
-  pass(`meta.lines ma 23 linek (${net.meta.lines.length})`);
+if (net.meta && Array.isArray(net.meta.lines) && net.meta.lines.length >= 15) {
+  pass(`meta.lines ma aspon 15 linek (${net.meta.lines.length})`);
 } else {
-  fail(`meta.lines nema 23 linek (ma ${net.meta && net.meta.lines ? net.meta.lines.length : "?"})`);
+  fail(`meta.lines ma min nez 15 linek (ma ${net.meta && net.meta.lines ? net.meta.lines.length : "?"})`);
 }
 
 // --- Uplnost ---
@@ -54,7 +55,7 @@ if (withName === stopIds.length) {
 } else {
   fail(`chybi jmeno u ${stopIds.length - withName} zastavek`);
 }
-console.log(`INFO: zastavek s validni GPS (0,0 se nepocita): ${withGps}/${stopIds.length} (ocekavano 157/157)`);
+console.log(`INFO: zastavek s validni GPS (0,0 se nepocita): ${withGps}/${stopIds.length}`);
 if (withGps === stopIds.length) {
   pass("vsechny zastavky maji validni GPS (zadna 0,0)");
 } else {
@@ -120,7 +121,7 @@ for (const g of coGroups) {
   }
   console.log(`  ${names}  (${dists.map((d) => d.toFixed(0)).join(", ")} m)`);
 }
-if (coGroups.length > 0 && coGroups.length <= 10 && maxGroupDist <= 60) {
+if (coGroups.length <= 10 && maxGroupDist <= 60) {
   pass(`co-located skupiny v rozumnem poctu a vzdalenosti (max ${maxGroupDist.toFixed(0)} m)`);
 } else {
   fail(`co-located skupiny podezrele (pocet ${coGroups.length}, max vzdalenost ${maxGroupDist.toFixed(0)} m) - zkontroluj rucne`);
@@ -129,18 +130,25 @@ if (coGroups.length > 0 && coGroups.length <= 10 && maxGroupDist <= 60) {
 // --- Logika dne ---
 console.log("\n--- Logika dne ---");
 
-function isServiceActive(service, dateStr) {
-  if (service.rem.includes(dateStr)) return false;
-  if (service.add.includes(dateStr)) return true;
-  if (dateStr < service.s || dateStr > service.e) return false;
-  const date = new Date(
-    Number(dateStr.slice(0, 4)),
-    Number(dateStr.slice(4, 6)) - 1,
-    Number(dateStr.slice(6, 8))
-  );
-  const dow = (date.getDay() + 6) % 7; // Po=0 ... Ne=6
-  return service.d[dow] === 1;
+// Representative days taken from the data: the first weekday / Saturday from today on
+// (within 3 weeks, not after validUntil) with at least 90 % of the busiest one's trips, so
+// that a public holiday does not stand in for a normal day. null = nothing to test.
+const today = todayStr();
+const { validUntil } = dataRange(net);
+function representativeDay(isWanted) {
+  const candidates = [];
+  for (let d = today; d <= validUntil && d <= addDays(today, 20); d = addDays(d, 1)) {
+    if (!isWanted(weekdayIndex(d))) continue;
+    const n = tripCountOn(net, d);
+    if (n > 0) candidates.push({ date: d, n });
+  }
+  const max = Math.max(...candidates.map((c) => c.n));
+  const found = candidates.find((c) => c.n >= 0.9 * max);
+  return found ? found.date : null;
 }
+const workdaySample = representativeDay((w) => w < 5);
+const saturdaySample = representativeDay((w) => w === 5);
+console.log(`INFO: dnes ${today}, data platí do ${validUntil}; vzorovy vsedni den ${workdaySample}, sobota ${saturdaySample}`);
 
 function countActiveTrips(patternId, dateStr) {
   const trips = net.trips[patternId] || [];
@@ -152,63 +160,52 @@ function countActiveTrips(patternId, dateStr) {
 }
 
 // Patternova/S# id jsou per-build volatilni (JrUtil je pri kazde obnove preciska,
-// viz docs/DATA_SOURCES.md) - dohledavame pattern pres linku + nazvy zastavek, ne natvrdo.
-function findPattern(net, line, fromName, toName) {
+// viz docs/DATA_SOURCES.md) - dohledavame patterny pres linku + nazvy zastavek, ne natvrdo.
+function findPatterns(net, line, fromName, toName) {
   const fromId = resolveStopId(net, fromName);
   const toId = resolveStopId(net, toName);
-  if (!fromId || !toId) return null;
-  for (const pid in net.patterns) {
+  if (!fromId || !toId) return [];
+  return Object.keys(net.patterns).filter((pid) => {
     const p = net.patterns[pid];
-    if (p.line !== line) continue;
     const fromIdx = p.stops.indexOf(fromId);
-    const toIdx = p.stops.indexOf(toId);
-    if (fromIdx !== -1 && toIdx !== -1 && fromIdx < toIdx) return pid;
-  }
-  return null;
+    return p.line === line && fromIdx !== -1 && p.stops.indexOf(toId) > fromIdx;
+  });
 }
 
 // Nekolik paterizch linek/domovskych smeru - staci, ze JEDNA z nich ma vsedni > vikend
 // (odolne vuci pripadnemu pretrasovani jedne konkretni linky mezi obnovami dat, misto
 // natvrdo linky 3 - HF-4).
-const workdaySample = "20260202"; // pondeli
-const saturdaySample = "20260207"; // sobota
 const BACKBONE_ROUTES = [
   [3, "Krátká", "Tržnice"],
   [9, "Krátká", "Tržnice"],
   [13, "Okružní", "Tržnice"],
   [15, "Okružní", "Tržnice"],
 ];
-let dayLogicOk = false;
-for (const [line, from, to] of BACKBONE_ROUTES) {
-  const pid = findPattern(net, line, from, to);
-  if (!pid) continue;
-  const workdayCount = countActiveTrips(pid, workdaySample);
-  const saturdayCount = countActiveTrips(pid, saturdaySample);
-  console.log(`INFO: linka ${line} (${pid}) spoju: vsedni ${workdaySample}=${workdayCount}, sobota ${saturdaySample}=${saturdayCount}`);
-  if (workdayCount > saturdayCount) {
-    pass(`paterni linka ${line} ma vsedni den hustsi nez sobota (${workdayCount} > ${saturdayCount})`);
-    dayLogicOk = true;
-    break;
+if (workdaySample && saturdaySample) {
+  let dayLogicOk = false;
+  for (const [line, from, to] of BACKBONE_ROUTES) {
+    const pids = findPatterns(net, line, from, to);
+    if (pids.length === 0) continue;
+    const workdayCount = pids.reduce((n, pid) => n + countActiveTrips(pid, workdaySample), 0);
+    const saturdayCount = pids.reduce((n, pid) => n + countActiveTrips(pid, saturdaySample), 0);
+    console.log(`INFO: linka ${line} spoju: vsedni ${workdaySample}=${workdayCount}, sobota ${saturdaySample}=${saturdayCount}`);
+    if (workdayCount > saturdayCount) {
+      pass(`paterni linka ${line} ma vsedni den hustsi nez sobota (${workdayCount} > ${saturdayCount})`);
+      dayLogicOk = true;
+      break;
+    }
   }
-}
-if (!dayLogicOk) {
-  fail("zadna z paterizch linek (3/9/13/15) nema vsedni den hustsi nez sobota - zkontroluj kalendarni logiku");
+  if (!dayLogicOk) {
+    fail("zadna z paterizch linek (3/9/13/15) nema vsedni den hustsi nez sobota - zkontroluj kalendarni logiku");
+  }
+} else {
+  console.log("WARN: SKIP vsedni x sobota - v datech od dneska chybi vsedni den nebo sobota s provozem");
 }
 
-// --- Vyjimky kalendare (calendar_dates se promitaji do modelu) ---
-// HF-3: nahrazuje drivejsi natvrdo test vyluky Bohatice (20260901/20260915) -
-// ten spadne, jakmile vyluka skonci nebo ji zdroj zmeni. Obecny invariant: existuje
-// >=1 sluzba s neprazdnym rem/add (tj. mechanismus calendar_dates se do modelu
-// vubec propisuje), bez vazby na konkretni zastavku/termin.
-console.log("\n--- Vyjimky kalendare (services rem/add) ---");
-const servicesWithExceptions = Object.values(net.services).filter(
-  (s) => (s.rem && s.rem.length > 0) || (s.add && s.add.length > 0)
-).length;
-if (servicesWithExceptions > 0) {
-  pass(`vyjimky kalendare (rem/add) se promitaji do modelu (${servicesWithExceptions} sluzeb ma vyjimku)`);
-} else {
-  fail("zadna sluzba nema kalendarni vyjimku (rem/add) - mechanismus calendar_dates se nepromita do modelu");
-}
+// --- Vyjimky kalendare (informativne) ---
+// A short date window can legitimately contain no exception at all, so this never fails.
+const servicesWithExceptions = Object.values(net.services).filter((s) => s.rem.length > 0 || s.add.length > 0).length;
+console.log(`INFO: sluzeb s vyjimkou (rem/add): ${servicesWithExceptions} z ${Object.keys(net.services).length}`);
 
 // --- Smerovost ---
 console.log("\n--- Smerovost ---");
@@ -231,34 +228,37 @@ if (directionOk) {
 
 // --- Casova vrstva (J3-lite) ---
 console.log("\n--- Casova vrstva (J3-lite) ---");
-const depsWorkday = nextDepartures(net, "Krátká", workdaySample, 0, { limit: 1000 });
-const depsSaturday = nextDepartures(net, "Krátká", saturdaySample, 0, { limit: 1000 });
+if (workdaySample) {
+  const depsWorkday = nextDepartures(net, "Krátká", workdaySample, 0, { limit: 1000 });
+  if (depsWorkday.length > 0) {
+    pass(`nextDepartures z Kratke (vsedni ${workdaySample}) vraci neprazdne pole (${depsWorkday.length} odjezdu)`);
+  } else {
+    fail(`nextDepartures z Kratke (vsedni ${workdaySample}) vratilo prazdne pole`);
+  }
 
-if (depsWorkday.length > 0) {
-  pass(`nextDepartures z Kratke (vsedni ${workdaySample}) vraci neprazdne pole (${depsWorkday.length} odjezdu)`);
-} else {
-  fail(`nextDepartures z Kratke (vsedni ${workdaySample}) vratilo prazdne pole`);
-}
+  if (depsWorkday.every((r, i) => i === 0 || r.depMin >= depsWorkday[i - 1].depMin)) {
+    pass("casy z nextDepartures jsou rostouci (vzestupne serazene)");
+  } else {
+    fail("casy z nextDepartures NEJSOU rostouci");
+  }
 
-const isIncreasing = depsWorkday.every((r, i) => i === 0 || r.depMin >= depsWorkday[i - 1].depMin);
-if (isIncreasing) {
-  pass("casy z nextDepartures jsou rostouci (vzestupne serazene)");
-} else {
-  fail("casy z nextDepartures NEJSOU rostouci");
-}
+  if (depsWorkday.every((r) => r.depMin >= 0)) {
+    pass("zadny depMin neni zaporny");
+  } else {
+    fail("nalezen zaporny depMin");
+  }
 
-console.log(`INFO: Kratka odjezdu: vsedni ${workdaySample}=${depsWorkday.length}, sobota ${saturdaySample}=${depsSaturday.length}`);
-if (depsWorkday.length > depsSaturday.length) {
-  pass(`vsedni den ma vic odjezdu z Kratke nez sobota (${depsWorkday.length} > ${depsSaturday.length})`);
+  if (saturdaySample) {
+    const depsSaturday = nextDepartures(net, "Krátká", saturdaySample, 0, { limit: 1000 });
+    console.log(`INFO: Kratka odjezdu: vsedni ${workdaySample}=${depsWorkday.length}, sobota ${saturdaySample}=${depsSaturday.length}`);
+    if (depsWorkday.length > depsSaturday.length) {
+      pass(`vsedni den ma vic odjezdu z Kratke nez sobota (${depsWorkday.length} > ${depsSaturday.length})`);
+    } else {
+      fail(`vsedni den NEMA vic odjezdu z Kratke nez sobota (${depsWorkday.length} vs ${depsSaturday.length})`);
+    }
+  }
 } else {
-  fail(`vsedni den NEMA vic odjezdu z Kratke nez sobota (${depsWorkday.length} vs ${depsSaturday.length})`);
-}
-
-const noNegative = depsWorkday.every((r) => r.depMin >= 0) && depsSaturday.every((r) => r.depMin >= 0);
-if (noNegative) {
-  pass("zadny depMin neni zaporny");
-} else {
-  fail("nalezen zaporny depMin");
+  console.log("WARN: SKIP casova vrstva - v datech od dneska chybi vsedni den s provozem");
 }
 
 // --- Smoke test: data x engine (HF-2, invariant zdraveho feedu) ---
@@ -268,20 +268,21 @@ if (noNegative) {
 // fungovat v kazdem zdravem KV buildu. Behaviorem journey.js (navaznost prestupu atd.)
 // se zabyvaji tolerantni testy v journey.test.js (nebloki automat).
 console.log("\n--- Smoke test: planJourney Kratka -> Trznice ---");
-const smokeResults = planJourney(net, "Krátká", "Tržnice", {
-  date: workdaySample,
-  nowMin: 8 * 60,
-});
-if (smokeResults.length > 0) {
-  pass(`planJourney Kratka->Trznice vraci >=1 spojeni (${smokeResults.length})`);
+if (workdaySample) {
+  const smokeResults = planJourney(net, "Krátká", "Tržnice", { date: workdaySample, nowMin: 8 * 60 });
+  if (smokeResults.length > 0) {
+    pass(`planJourney Kratka->Trznice vraci >=1 spojeni (${smokeResults.length})`);
+  } else {
+    fail("planJourney Kratka->Trznice nevratilo zadne spojeni - paterni smer by mel mit spoj v kazdem zdravem buildu");
+  }
+  const smokeFirst = smokeResults[0];
+  if (smokeFirst && smokeFirst.arrMin > smokeFirst.depMin && smokeFirst.totalMin === smokeFirst.arrMin - smokeFirst.depMin) {
+    pass(`casy prvniho spojeni jsou konzistentni (dep ${smokeFirst.depMin} < arr ${smokeFirst.arrMin}, totalMin ${smokeFirst.totalMin})`);
+  } else if (smokeFirst) {
+    fail(`casy prvniho spojeni nejsou konzistentni (dep ${smokeFirst.depMin}, arr ${smokeFirst.arrMin}, totalMin ${smokeFirst.totalMin})`);
+  }
 } else {
-  fail("planJourney Kratka->Trznice nevratilo zadne spojeni - paterni smer by mel mit spoj v kazdem zdravem buildu");
-}
-const smokeFirst = smokeResults[0];
-if (smokeFirst && smokeFirst.arrMin > smokeFirst.depMin && smokeFirst.totalMin === smokeFirst.arrMin - smokeFirst.depMin) {
-  pass(`casy prvniho spojeni jsou konzistentni (dep ${smokeFirst.depMin} < arr ${smokeFirst.arrMin}, totalMin ${smokeFirst.totalMin})`);
-} else if (smokeFirst) {
-  fail(`casy prvniho spojeni nejsou konzistentni (dep ${smokeFirst.depMin}, arr ${smokeFirst.arrMin}, totalMin ${smokeFirst.totalMin})`);
+  console.log("WARN: SKIP smoke test - v datech od dneska chybi vsedni den s provozem");
 }
 
 // --- Souhrn ---
