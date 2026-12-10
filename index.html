@@ -600,7 +600,10 @@ a.line-badge:active { filter: brightness(0.85); }
   <button class="tab" onclick="showTab('settings')">Nastavení</button>
 </div>
 
-<div class="content" id="content"></div>
+<div class="content">
+  <div id="stale-banner"></div>
+  <div id="content"></div>
+</div>
 
 <script src="scripts/routing.js"></script>
 <script src="scripts/timetable.js"></script>
@@ -728,6 +731,36 @@ const boardCache = new Map(); // "mode|from|to|date|nowMin" -> planBoard() rows,
 // J7-P2: "Tabule" — vybrana zastavka, jen pro session (localStorage az s cloud ukladanim).
 let boardStop = 'Tržnice';
 
+// data_source_state.json says when the daily refresh last succeeded. Optional: if it cannot
+// be read there is simply no banner.
+let dataState = null;
+function loadDataState() {
+  fetch('data/data_source_state.json', { cache: 'no-store' })
+    .then(r => { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+    .then(state => {
+      dataState = state;
+      renderStaleBanner();
+      if (currentTab === 'settings') renderSettingsKeepBoxes();
+    })
+    .catch(() => {});
+}
+
+// Prague time of the last successful refresh, or null when unknown.
+function lastCheckedAt() {
+  const iso = dataState && (dataState.lastChecked || dataState.updatedAt);
+  const instant = iso ? new Date(iso) : null;
+  return instant && !isNaN(instant) ? window.MHDTimetable.pragueTime(instant) : null;
+}
+
+// Above every tab when the refresh has not succeeded for more than 3 days.
+function renderStaleBanner() {
+  const checked = lastCheckedAt();
+  const stale = checked && window.MHDTimetable.addDays(toDataDate(checked), 3) < toDataDate(getRealNow());
+  document.getElementById('stale-banner').innerHTML = stale
+    ? `<div class="data-banner">Jízdní řády se naposledy podařilo obnovit ${formatDataDate(toDataDate(checked))} – údaje můžou být neaktuální.</div>`
+    : '';
+}
+
 fetch('data/network.json')
   .then(r => { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
   .then(net => {
@@ -822,6 +855,7 @@ function showTab(tab) {
 
 function render() {
   updateClockForMode();
+  renderStaleBanner();
   switch (currentTab) {
     case 'departures': renderDepartures(); break;
     case 'board':       renderBoard();      break;
@@ -1653,6 +1687,10 @@ function renderSettings() {
   html += `<div style="padding:14px;font-size:0.8rem;color:var(--text2);line-height:1.7">`;
   html += `Jízdní řády aktualizované: <strong style="color:var(--text)">${generated}</strong><br>`;
   html += `Jízdní řád platí do: <strong style="color:var(--text)">${validUntil ? formatDataDate(validUntil) : '…'}</strong><br>`;
+  const checked = lastCheckedAt();
+  if (checked) {
+    html += `Naposledy zkontrolováno: <strong style="color:var(--text)">${formatDataDate(toDataDate(checked))} ${formatTime(checked.getHours(), checked.getMinutes())}</strong><br>`;
+  }
   html += `Zdroj: CIS JŘ (JrUtil GTFS) · <a href="https://www.dpkv.cz/cz/jizdni-rady/denni-linky/" target="_blank" rel="noopener" style="color:var(--blue3)">linky na dpkv.cz ↗</a><br>`;
   html += `Tip: klepnutím na číslo linky otevřeš její jízdní řád na dpkv.cz.`;
   html += `</div></div>`;
@@ -1769,6 +1807,7 @@ function onCustomTimeValueChanged() {
 // ============================================================
 function tick() {
   updateClockForMode();
+  renderStaleBanner();
   if (currentTab === 'departures' && !useCustomTime) renderDepartureCards();
   if (currentTab === 'board' && !useCustomTime) renderBoardRows();
 }
@@ -1776,6 +1815,7 @@ function tick() {
 updateModeClasses();
 updateClockForMode();
 document.addEventListener('click', onDocumentClickForPicker);
+loadDataState();
 render();
 setInterval(tick, 60000);
 </script>
