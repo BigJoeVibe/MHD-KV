@@ -1,10 +1,11 @@
 name: update-data
 on:
   schedule:
-    - cron: '0 3 * * *'        # 03:00 UTC denne (v CR 04:00/05:00)
-  workflow_dispatch:            # rucni spusteni (tlacitko v Actions) — pousti s FORCE=1
+    - cron: '0 3 * * *'        # daily 03:00 UTC (04:00/05:00 in CZ)
+  workflow_dispatch:            # manual run (button in Actions) — runs with FORCE=1
 permissions:
-  contents: write               # aby GITHUB_TOKEN mohl commitnout
+  contents: write               # commit the refreshed data
+  issues: write                 # report a failed run
 concurrency:
   group: update-data
   cancel-in-progress: false
@@ -13,46 +14,50 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: '20' }
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: '24' }
       - name: Run update
         run: node scripts/update_data.js
+        timeout-minutes: 15     # a hung run must fail (and be reported), not just get cancelled
         env:
           FORCE: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
-      - name: Commit changes (jen kdyz se neco zmenilo)
-        id: commit_data
+      # The state file gets a new `lastChecked` on every good run, so there is a commit every day.
+      # That also keeps GitHub from disabling the schedule after 60 days of inactivity.
+      - name: Commit changes
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add data/network.json data/data_source_state.json
           if git diff --cached --quiet; then
-            echo "Zadna zmena dat — necommitovat."
-            echo "committed=false" >> "$GITHUB_OUTPUT"
+            echo "No data change - nothing to commit."
           else
             git commit -m "chore(data): automaticka obnova jizdnich radu $(date -u +%F)"
-            git push
-            echo "committed=true" >> "$GITHUB_OUTPUT"
+            git pull --rebase origin "$GITHUB_REF_NAME"
+            git push origin "HEAD:$GITHUB_REF_NAME"
           fi
-      - name: Keepalive (proti 60dennimu auto-vypnuti scheduled workflow)
-        if: steps.commit_data.outputs.committed == 'false'
+      - name: Report the failure in an issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          LAST_COMMIT_AGE_DAYS=$(( ( $(date -u +%s) - $(git log -1 --format=%ct) ) / 86400 ))
-          echo "Posledni commit v repu stary $LAST_COMMIT_AGE_DAYS dni."
-          if [ "$LAST_COMMIT_AGE_DAYS" -ge 50 ]; then
-            node -e "
-              const fs = require('fs');
-              const p = 'data/data_source_state.json';
-              const s = JSON.parse(fs.readFileSync(p, 'utf8'));
-              s.lastChecked = new Date().toISOString();
-              fs.writeFileSync(p, JSON.stringify(s, null, 2) + '\n');
-            "
-            git config user.name  "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add data/data_source_state.json
-            git commit -m "chore: keepalive (posledni commit byl $LAST_COMMIT_AGE_DAYS dni stary)"
-            git push
-            echo "Keepalive commit proveden."
+          gh label create data-update-failed --color B60205 --description "Data update failed" || true
+          issue=$(gh issue list --label data-update-failed --state open --limit 1 --json number --jq '.[].number')
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "Failed again: $RUN_URL"
           else
-            echo "Neni potreba (posledni commit mladsi nez 50 dni)."
+            gh issue create --title "Obnova dat selhala" --label data-update-failed --body "$RUN_URL"
+          fi
+      - name: Close the failure issue after a good run
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          issue=$(gh issue list --label data-update-failed --state open --limit 1 --json number --jq '.[].number')
+          if [ -n "$issue" ]; then
+            gh issue close "$issue" --comment "OK again: $RUN_URL"
           fi
