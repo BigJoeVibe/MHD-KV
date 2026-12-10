@@ -530,6 +530,22 @@ a.line-badge:active { filter: brightness(0.85); }
 .journey-legs .arrow-sep { color: var(--text3); font-size: 0.9rem; }
 .journey-transfer-info { font-size: 0.72rem; color: var(--text2); margin-top: 8px; }
 
+/* Date outside the timetable data: banner + "orientační" results, visibly muted. */
+.data-banner {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  border: 1px solid rgba(245,158,66,0.4);
+  background: rgba(245,158,66,0.08);
+  color: var(--warning);
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.orient-label { margin: 0 2px 12px; font-size: 0.8rem; color: var(--text2); line-height: 1.5; }
+.route-card.orient, .journey-card.orient { border: 1px dashed var(--text3); box-shadow: none; }
+.route-card.orient .departures-list, .journey-card.orient > * { opacity: 0.65; }
+
 /* ===== SETTINGS ===== */
 .settings-section {
   background: var(--bg2);
@@ -864,6 +880,7 @@ let searchFrom = '';
 let searchTo = '';
 let searchResults = null; // null = jeste nehledano
 let searchMessage = '';
+let searchCoverage = null; // { cov, date } of the last search — banner for dates outside the data
 let searchNowMin = null; // nowMin pouzity pri poslednim hledani (pro hlasku "mimo okno")
 let searchWindowUsed = 180; // okno pouzite pri poslednim hledani (z nastaveni)
 // ============================================================
@@ -1029,10 +1046,33 @@ function countdownClass(diff) {
   if (diff <= 30) return 'warning';
   return 'normal';
 }
+const CZ_DAYS = ['neděle','pondělí','úterý','středa','čtvrtek','pátek','sobota'];
 function formatCzechDate(date) {
-  const days   = ['neděle','pondělí','úterý','středa','čtvrtek','pátek','sobota'];
   const months = ['ledna','února','března','dubna','května','června','července','srpna','září','října','listopadu','prosince'];
-  return `${days[date.getDay()]}, ${date.getDate()}. ${months[date.getMonth()]}`;
+  return `${CZ_DAYS[date.getDay()]}, ${date.getDate()}. ${months[date.getMonth()]}`;
+}
+
+// ============================================================
+// DATA COVERAGE — the selected date vs. the dates the timetable data covers
+// ============================================================
+// Date -> "YYYYMMDD", the form the network data uses.
+function toDataDate(date) {
+  return `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}`;
+}
+// "YYYYMMDD" -> "d. m. yyyy"
+function formatDataDate(ds) { return `${Number(ds.slice(6, 8))}. ${Number(ds.slice(4, 6))}. ${ds.slice(0, 4)}`; }
+
+// Notice above the results; empty string while the selected date is covered.
+// `cov` comes from MHDTimetable.dateCoverage(NET, selected).
+function coverageNoticeHtml(cov, selected) {
+  if (cov.status === 'tooOld') return `<div class="data-banner">Starší data než týden zpět aplikace nemá.</div>`;
+  if (cov.status !== 'beyond') return '';
+  let html = `<div class="data-banner">Pro ${formatDataDate(selected)} zatím nemám jízdní řád – data v aplikaci platí do ${formatDataDate(cov.validUntil)}.</div>`;
+  if (cov.date) {
+    const ref = new Date(Number(cov.date.slice(0, 4)), Number(cov.date.slice(4, 6)) - 1, Number(cov.date.slice(6, 8)));
+    html += `<div class="orient-label">Orientačně podle jízdního řádu z ${CZ_DAYS[ref.getDay()]} ${formatDataDate(cov.date)} – skutečné časy se mohou lišit, ověřte na dpkv.cz.</div>`;
+  }
+  return html;
 }
 
 // ============================================================
@@ -1128,7 +1168,9 @@ function timeToggleHtml() {
   html += `</div>`;
   html += `<div class="custom-time-picker ${useCustomTime ? 'visible' : ''}">`;
   html += `<div class="custom-time-row">`;
-  html += `<input type="date" id="customDate" value="${customDate}" onchange="onCustomDateChange(this.value)">`;
+  const windowStart = NET ? window.MHDTimetable.dataRange(NET).windowStart : null;
+  const minDate = windowStart ? ` min="${windowStart.slice(0, 4)}-${windowStart.slice(4, 6)}-${windowStart.slice(6, 8)}"` : '';
+  html += `<input type="date" id="customDate" value="${customDate}"${minDate} onchange="onCustomDateChange(this.value)">`;
   html += `<input type="time" id="customTime" value="${customTime}" onchange="onCustomTimeChange(this.value)">`;
   html += `</div>`;
   html += `<div class="custom-time-info" id="custom-time-info">${customTimeInfoHtml()}</div>`;
@@ -1204,16 +1246,19 @@ function renderDepartureCards() {
   }
 
   const now = getNow();
-  const date = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  const date = toDataDate(now);
   const nowMin = now.getHours() * 60 + now.getMinutes();
   const vClass = useCustomTime ? ' violet' : '';
-  let html = '';
+  const cov = window.MHDTimetable.dateCoverage(NET, date);
+  const orient = cov.status === 'beyond' ? ' orient' : '';
+  let html = coverageNoticeHtml(cov, date);
 
   if (routeGroups.length === 0) {
     html += `<div class="no-more">Zatím tu nemáš žádné trasy.</div>`;
   }
 
-  routeGroups.forEach((group, gi) => {
+  // cov.date === null: nothing to compute for this date, keep only the editor button.
+  (cov.date === null ? [] : routeGroups).forEach((group, gi) => {
     const reversed = !!routeGroupReversed[gi];
     html += `<div style="display:flex;align-items:center;gap:12px;margin:${gi === 0 ? '0' : '20px'} 0 8px">`;
     html += `<div class="time-toggle-header" style="width:auto;border-radius:8px;overflow:hidden">`;
@@ -1230,10 +1275,10 @@ function renderDepartureCards() {
       const from = reversed ? pair.to : pair.from;
       const to = reversed ? pair.from : pair.to;
       const mode = effectiveTransferMode(pair);
-      const rows = getBoardRows(mode, from, to, date, nowMin);
+      const rows = getBoardRows(mode, from, to, cov.date, nowMin);
       const modeNote = mode === 'direct' ? 'jen přímé spoje' : mode === 'all' ? 'všechny přestupy' : '';
 
-      html += `<div class="route-card${vClass}">`;
+      html += `<div class="route-card${vClass}${orient}">`;
       html += `<div class="route-header" style="cursor:default">`;
       html += `<div class="route-info"><div class="from-to">${escapeAttr(from)} → ${escapeAttr(to)}</div>` +
         (modeNote ? `<div class="travel-time">${modeNote}</div>` : '') + `</div>`;
@@ -1615,11 +1660,14 @@ function renderBoardRows() {
 
   const vClass = useCustomTime ? ' violet' : '';
   const now = getNow();
-  const date = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  const date = toDataDate(now);
   const nowMin = now.getHours() * 60 + now.getMinutes();
-  const rows = window.MHDTimetable.boardDepartures(NET, boardStop, date, nowMin, { limit: 10 });
+  const cov = window.MHDTimetable.dateCoverage(NET, date);
+  if (cov.date === null) { el.innerHTML = coverageNoticeHtml(cov, date); return; }
+  const rows = window.MHDTimetable.boardDepartures(NET, boardStop, cov.date, nowMin, { limit: 10 });
 
-  let html = `<div class="route-card${vClass}"><div class="departures-list">`;
+  const orient = cov.status === 'beyond' ? ' orient' : '';
+  let html = coverageNoticeHtml(cov, date) + `<div class="route-card${vClass}${orient}"><div class="departures-list">`;
   if (rows.length === 0) {
     const knownStop = window.MHDTimetable.resolveStopIds(NET, boardStop).length > 0;
     html += `<div class="no-more">${knownStop ? 'Dnes už odsud nic nejede.' : 'Zastávku neznám. Vyber ji ze seznamu.'}</div>`;
@@ -1774,24 +1822,27 @@ function doSearch() {
   const stopB = window.MHDRouting.resolveStopId(NET, to);
   if (!stopA || !stopB) {
     searchResults = [];
+    searchCoverage = null;
     searchMessage = 'Zastávku nenašel.';
     render();
     return;
   }
 
   const now = getNow();
-  const date = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  const date = toDataDate(now);
   const nowMin = now.getHours() * 60 + now.getMinutes();
+  const cov = window.MHDTimetable.dateCoverage(NET, date);
+  searchCoverage = { cov, date };
 
-  searchResults = window.MHDJourney.planJourney(NET, from, to, {
-    date, nowMin,
+  searchResults = cov.date === null ? [] : window.MHDJourney.planJourney(NET, from, to, {
+    date: cov.date, nowMin,
     limit: settings.searchLimit,
     windowMin: settings.searchWindowMin,
     minTransfer: settings.minTransfer
   });
   searchWindowUsed = settings.searchWindowMin;
   searchNowMin = nowMin;
-  searchMessage = searchResults.length === 0 ? 'Žádné spojení v daném čase.' : '';
+  searchMessage = cov.date !== null && searchResults.length === 0 ? 'Žádné spojení v daném čase.' : '';
   render();
 }
 
@@ -1799,19 +1850,21 @@ function renderSearchResults() {
   const el = document.getElementById('search-results');
   if (!el) return;
   if (searchResults === null) { el.innerHTML = ''; return; }
+  const notice = searchCoverage ? coverageNoticeHtml(searchCoverage.cov, searchCoverage.date) : '';
   if (searchResults.length === 0) {
-    el.innerHTML = `<div class="search-empty">${searchMessage}</div>`;
+    el.innerHTML = notice + (searchMessage ? `<div class="search-empty">${searchMessage}</div>` : '');
     return;
   }
 
   const vClass = useCustomTime ? ' violet' : '';
-  let html = '';
+  const orient = searchCoverage && searchCoverage.cov.status === 'beyond' ? ' orient' : '';
+  let html = notice;
   if (searchNowMin != null && searchResults[0].depMin > searchNowMin + searchWindowUsed) {
     html += `<div class="search-empty">Nejbližší spoj až v ${fmtJourneyTime(searchResults[0].depMin)}.</div>`;
   }
   for (const it of searchResults) {
     const plusDay = it.arrMin >= 1440 ? `<span class="plusday">+1 d</span>` : '';
-    html += `<div class="journey-card${vClass}">`;
+    html += `<div class="journey-card${vClass}${orient}">`;
     html += `<div class="journey-times">${fmtJourneyTime(it.depMin)} <span class="arrow">→</span> ${fmtJourneyTime(it.arrMin)} ${plusDay}</div>`;
     html += `<div class="journey-duration">${it.totalMin} min · ${it.transfers === 0 ? 'přímo' : it.transfers + ' přestup'}</div>`;
     html += `<div class="journey-legs">`;
@@ -1910,11 +1963,15 @@ function renderSettings() {
   if (settingsMessage) html += `<div class="settings-note" style="color:var(--blue3)">${settingsMessage}</div>`;
   html += `</div>`;
 
-  const generated = NET && NET.meta && NET.meta.generated
-    ? NET.meta.generated.split('-').reverse().map(Number).join('. ') : '…';
+  // meta.generated is "YYYY-MM-DD" in older data and a full ISO datetime since schema 2.
+  const rawGenerated = NET && NET.meta && NET.meta.generated;
+  const generated = !rawGenerated ? '…'
+    : formatDataDate(rawGenerated.length > 10 ? toDataDate(new Date(rawGenerated)) : rawGenerated.replace(/-/g, ''));
+  const validUntil = NET ? window.MHDTimetable.dataRange(NET).validUntil : null;
   html += `<div class="settings-section"><div class="settings-title">Verze dat</div>`;
   html += `<div style="padding:14px;font-size:0.8rem;color:var(--text2);line-height:1.7">`;
   html += `Jízdní řády aktualizované: <strong style="color:var(--text)">${generated}</strong><br>`;
+  html += `Jízdní řád platí do: <strong style="color:var(--text)">${validUntil ? formatDataDate(validUntil) : '…'}</strong><br>`;
   html += `Zdroj: CIS JŘ (JrUtil GTFS) · <a href="https://www.dpkv.cz/cz/jizdni-rady/denni-linky/" target="_blank" rel="noopener" style="color:var(--blue3)">linky na dpkv.cz ↗</a><br>`;
   html += `Tip: klepnutím na číslo linky otevřeš její jízdní řád na dpkv.cz.`;
   html += `</div></div>`;

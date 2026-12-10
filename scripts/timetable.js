@@ -48,6 +48,73 @@ function activeServicesOn(net, dateStr) {
   return active;
 }
 
+const tripsPerServiceCache = new WeakMap(); // net -> Map(serviceId -> number of trips)
+
+// Number of trips (all lines) that run on one date.
+function tripCountOn(net, dateStr) {
+  let perService = tripsPerServiceCache.get(net);
+  if (!perService) {
+    perService = new Map();
+    for (const patternId in net.trips) {
+      for (const trip of net.trips[patternId]) perService.set(trip[1], (perService.get(trip[1]) || 0) + 1);
+    }
+    tripsPerServiceCache.set(net, perService);
+  }
+  let n = 0;
+  for (const serviceId of activeServicesOn(net, dateStr)) n += perService.get(serviceId) || 0;
+  return n;
+}
+
+// Date range covered by the data. Schema 2 builds carry it in meta; an older cached
+// network.json does not, so validUntil is derived and windowStart stays null.
+function dataRange(net) {
+  const meta = net.meta || {};
+  let validUntil = meta.validUntil || null;
+  if (!validUntil) {
+    for (const serviceId in net.services) {
+      const s = net.services[serviceId];
+      if (s.e && (!validUntil || s.e > validUntil)) validUntil = s.e;
+      for (const d of s.add) if (!validUntil || d > validUntil) validUntil = d;
+    }
+  }
+  return { windowStart: meta.windowStart || null, validUntil };
+}
+
+// Stand-in for a date beyond the data: the latest date <= validUntil with the same
+// weekday whose trip count is >= 70 % of the median of same-weekday dates in the window
+// (skips holidays such as 25 Dec). If none qualifies, the latest same-weekday date with
+// any trips. Returns null when there is no such date at all.
+function referenceDate(net, dateStr) {
+  const { windowStart, validUntil } = dataRange(net);
+  if (!validUntil) return null;
+  const start = windowStart || addDays(validUntil, -55); // pre-schema-2 data: look 8 weeks back
+  const weekday = (d) => new Date(Number(d.slice(0, 4)), Number(d.slice(4, 6)) - 1, Number(d.slice(6, 8))).getDay();
+  let d = validUntil;
+  while (weekday(d) !== weekday(dateStr)) d = addDays(d, -1);
+  const days = []; // latest first, only dates with traffic
+  for (; d >= start; d = addDays(d, -7)) {
+    const n = tripCountOn(net, d);
+    if (n > 0) days.push({ date: d, n });
+  }
+  if (days.length === 0) return null;
+  const sorted = days.map((x) => x.n).sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  return (days.find((x) => x.n >= 0.7 * median) || days[0]).date;
+}
+
+// What the UI should do with a selected date:
+//   ok     -> compute for `date`
+//   tooOld -> before the data window, nothing to compute
+//   beyond -> after validUntil; compute for the stand-in `date` (may be null) and say so
+function dateCoverage(net, dateStr) {
+  const { windowStart, validUntil } = dataRange(net);
+  if (!/^\d{8}$/.test(dateStr)) return { status: "ok", date: dateStr, validUntil };
+  if (windowStart && dateStr < windowStart) return { status: "tooOld", date: null, validUntil };
+  if (validUntil && dateStr > validUntil) return { status: "beyond", date: referenceDate(net, dateStr), validUntil };
+  return { status: "ok", date: dateStr, validUntil };
+}
+
 function patternDeparturesOn(net, patternId, dateStr) {
   const trips = net.trips[patternId] || [];
   const active = activeServicesOn(net, dateStr);
@@ -176,7 +243,7 @@ function nextDepartures(net, stopIdOrName, dateStr, nowMin, opts = {}) {
 const MHDTimetable = {
   isServiceActive, activeServicesOn, patternDeparturesOn, nextDepartures,
   resolveStopIds, boardDepartures, matchStopNames, normalizeName, normalizeLoose,
-  addDays
+  addDays, tripCountOn, dataRange, referenceDate, dateCoverage
 };
 
 if (typeof module !== "undefined" && module.exports) module.exports = MHDTimetable;
