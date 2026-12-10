@@ -40,6 +40,7 @@ const GUARD = {
   maxBytes: 1.5 * 1024 * 1024,
   box: { latMin: 50.10, latMax: 50.35, lonMin: 12.65, lonMax: 13.05 }, // Karlovy Vary area
   warnValidDays: 14,
+  expiringDays: 7,           // open the "timetable ends" issue this many days ahead
   warnStopRatio: 0.8,
   warnMinLines: 15,
 };
@@ -383,6 +384,17 @@ function runChecks(prev, net, sizeBytes, today) {
   return { failures, warnings, perDay, counts: countsOf(net) };
 }
 
+// How long the timetable still lasts: `expired` = nothing from today on,
+// `expiring` = it ends less than GUARD.expiringDays days from today.
+function expiryStatus(net, today) {
+  const { validUntil } = dataRange(net);
+  return {
+    validUntil,
+    expired: !validUntil || validUntil < today,
+    expiring: !validUntil || validUntil < addDays(today, GUARD.expiringDays),
+  };
+}
+
 function reportText(net, result, sizeBytes) {
   const ok = result.failures.length === 0;
   const out = [`## update-data: ${ok ? "PASS" : "FAIL"}`, ""];
@@ -400,6 +412,11 @@ function reportText(net, result, sizeBytes) {
 
 function writeSummary(text) {
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, text + "\n");
+}
+
+// Read by the workflow step that opens or closes the "data-expiring" issue.
+function writeOutputs({ expiring, validUntil }) {
+  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `expiring=${expiring}\nvalid_until=${validUntil}\n`);
 }
 
 function readNetwork(file) {
@@ -484,8 +501,18 @@ async function main() {
       log("PRE-CHECK: Last-Modified se nepodarilo zjistit (HEAD selhal nebo hlavicka chybi) — pokracuji stazenim, at se pipeline nezasekne.");
     } else {
       const state = readState(STATE_PATH);
-      if (state && state.lastModified === remoteLM) {
+      const current = readNetwork(NETWORK_JSON); // unreadable -> do not skip, build again
+      if (state && state.lastModified === remoteLM && current) {
+        const expiry = expiryStatus(current, todayStr());
+        if (expiry.expired) {
+          // Nothing to rebuild, but a "successful" run would hide that the app has no timetable.
+          log(`PRE-CHECK: zdroj beze zmeny a data expired on ${expiry.validUntil}`);
+          writeSummary(`## update-data: FAIL\n\n- data expired on ${expiry.validUntil}\n- source unchanged, Last-Modified: ${remoteLM}\n`);
+          process.exitCode = 1;
+          return;
+        }
         log(`PRE-CHECK: zdroj beze zmeny (Last-Modified: ${remoteLM}) — preskoceno, nestahuji.`);
+        writeOutputs(expiry);
         writeState({ ...state, lastChecked: new Date().toISOString() });
         writeSummary(`## update-data: source unchanged\n\n- Last-Modified: ${remoteLM}\n`);
         log(`\nCELKEM: preskoceno za ${seconds()} s.`);
@@ -558,6 +585,7 @@ async function main() {
 
     const now = new Date().toISOString();
     writeState({ lastModified, size: zipSize, updatedAt: now, lastChecked: now, counts: result.counts });
+    writeOutputs(expiryStatus(readNetwork(NETWORK_JSON), today));
 
     rmrf(TMP_DIR);
     log(`\nCELKEM: OK za ${seconds()} s. Guard prosel, data/network.json aktualizovano.`);
@@ -570,6 +598,6 @@ async function main() {
   }
 }
 
-module.exports = { parseCsvLine, streamCSV, detectExtractor, filterFeed, integrityErrors, runChecks, reportText };
+module.exports = { parseCsvLine, streamCSV, detectExtractor, filterFeed, integrityErrors, runChecks, reportText, expiryStatus };
 
 if (require.main === module) main();

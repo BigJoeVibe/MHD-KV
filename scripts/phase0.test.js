@@ -8,7 +8,7 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const T = require("./timetable.js");
 const J = require("./journey.js");
-const { parseCsvLine, runChecks } = require("./update_data.js");
+const { parseCsvLine, runChecks, expiryStatus } = require("./update_data.js");
 const { weekdayIndex, dateRange } = require("./pipeline_dates.js");
 
 let failed = 0;
@@ -228,5 +228,55 @@ check(failures(null, broken).length === 1, "trip offsets of the wrong length fai
 check(failures(null, fakeNet(5, "20261209")).some((f) => f.includes("from today on")), "nothing from today on fails");
 const soon = runChecks(null, fakeNet(5, "20261220"), 100 * KB, TODAY);
 check(soon.failures.length === 0 && soon.warnings.some((w) => w.includes("valid only until")), "short validity warns but does not block");
+
+// --- Expiry ------------------------------------------------------------------
+console.log("\n--- Expiry ---");
+const endsOn = (offset) => expiryStatus(fakeNet(5, T.addDays(TODAY, offset)), TODAY);
+check(endsOn(6).expiring && !endsOn(6).expired, "ends in 6 days -> expiring");
+check(!endsOn(7).expiring, "ends in 7 days -> not yet expiring");
+check(!endsOn(0).expired && endsOn(-1).expired && endsOn(-1).expiring, "last day is still valid, the day after is expired");
+
+// The "source unchanged" path of the real script, run in a temporary copy. A preload
+// answers the HTTP HEAD request, so nothing is downloaded.
+function runSkip(validUntil) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mhdkv-skip-"));
+  try {
+    fs.mkdirSync(path.join(dir, "scripts"));
+    fs.mkdirSync(path.join(dir, "data"));
+    for (const f of ["update_data.js", "pipeline_dates.js", "timetable.js", "routing.js"]) {
+      fs.copyFileSync(path.join(__dirname, f), path.join(dir, "scripts", f));
+    }
+    fs.writeFileSync(path.join(dir, "stub.js"), `
+      const cp = require("child_process");
+      const real = cp.spawnSync;
+      cp.spawnSync = (cmd, ...rest) => cmd === "curl"
+        ? { status: 0, stdout: "HTTP/2 200\\r\\nlast-modified: SAME\\r\\n\\r\\n", stderr: "" }
+        : real(cmd, ...rest);`);
+    const file = (...p) => path.join(dir, ...p);
+    fs.writeFileSync(file("data", "network.json"), JSON.stringify(fakeNet(5, validUntil)));
+    fs.writeFileSync(file("data", "data_source_state.json"), JSON.stringify({ lastModified: "SAME" }));
+    const run = spawnSync(process.execPath, ["-r", file("stub.js"), file("scripts", "update_data.js")], {
+      encoding: "utf8",
+      env: { ...process.env, FORCE: "", TODAY, GITHUB_OUTPUT: file("output.txt"), GITHUB_STEP_SUMMARY: file("summary.md") },
+    });
+    const read = (...p) => (fs.existsSync(file(...p)) ? fs.readFileSync(file(...p), "utf8") : "");
+    return {
+      status: run.status,
+      output: read("output.txt"),
+      summary: read("summary.md"),
+      state: JSON.parse(read("data", "data_source_state.json")),
+    };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+const expired = runSkip("20261209");
+check(expired.status === 1 && expired.summary.includes("data expired on 20261209"), `source unchanged + expired data -> exit code ${expired.status}`);
+check(!expired.state.lastChecked && expired.output === "", "the failed run writes neither the state file nor outputs");
+const ending = runSkip("20261216");
+check(ending.status === 0 && ending.output === "expiring=true\nvalid_until=20261216\n" && Boolean(ending.state.lastChecked),
+  "source unchanged, ends in 6 days -> success, expiring=true");
+const fine = runSkip("20261217");
+check(fine.status === 0 && fine.output === "expiring=false\nvalid_until=20261217\n", "source unchanged, ends in 7 days -> expiring=false");
 
 console.log(`\n=== PASS: ${passed}, FAIL: ${failed} ===`);

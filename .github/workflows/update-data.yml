@@ -18,6 +18,7 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: '24' }
       - name: Run update
+        id: update              # outputs: expiring, valid_until
         run: node scripts/update_data.js
         timeout-minutes: 15     # a hung run must fail (and be reported), not just get cancelled
         env:
@@ -35,6 +36,29 @@ jobs:
             git commit -m "chore(data): automaticka obnova jizdnich radu $(date -u +%F)"
             git pull --rebase origin "$GITHUB_REF_NAME"
             git push origin "HEAD:$GITHUB_REF_NAME"
+          fi
+      # Early warning while the run is still green: the timetable ends within 7 days.
+      - name: Warn about an expiring timetable
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EXPIRING: ${{ steps.update.outputs.expiring }}
+          VALID_UNTIL: ${{ steps.update.outputs.valid_until }}
+        run: |
+          issue=$(gh issue list --label data-expiring --state open --limit 1 --json number --jq '.[].number')
+          if [ "$EXPIRING" = "true" ]; then
+            end="$((10#${VALID_UNTIL:6:2})). $((10#${VALID_UNTIL:4:2})). ${VALID_UNTIL:0:4}"
+            body="Timetable data is valid until $end (validUntil $VALID_UNTIL). Run: $RUN_URL"
+            gh label create data-expiring --color FBCA04 --description "Timetable data is about to expire" || true
+            if [ -n "$issue" ]; then
+              gh issue comment "$issue" --body "$body"
+            else
+              gh issue create --title "Jízdní řád v aplikaci končí $end" --label data-expiring --body "$body"
+            fi
+          elif [ -n "$issue" ]; then
+            gh issue close "$issue" --comment "No longer expiring (valid until $VALID_UNTIL): $RUN_URL"
           fi
       - name: Report the failure in an issue
         if: failure()
