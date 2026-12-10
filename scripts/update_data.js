@@ -1,19 +1,22 @@
 // update_data.js — J8a: stahne aktualni GTFS, vyfiltruje MHD KV, prestavi network.json, guard.
 //
 // Spusteni z korene repa: node scripts/update_data.js
-// Zdroj+filtr: docs/DATA_SOURCES.md. Zadani: handoff.md (KROK J8a-1..4).
+// Zdroj+filtr: docs/DATA_SOURCES.md.
 //
-// Kroky: pre-check Last-Modified (preskoci stazeni, kdyz zdroj nezmenen) -> stahnout ZIP
-//   -> filtr (agency 48364282 + route_short_name 425xxx) -> data_raw/kv_gtfs/
-//   -> build_network.js -> regression guard -> commit (necha nova data) nebo rollback.
-// stop_times.txt (~1,38 GB nekomprimovane) se STREAMUJE, nikdy necte cele do pameti.
-// Prepinac --force (nebo env FORCE=1/true) preskoci pre-check a stahne vzdy (workflow_dispatch, test).
-// J8b (mimo scope tady): GitHub Actions workflow, keepalive.
+// Steps: pre-check Last-Modified (skip the download when the source did not change)
+//   -> download ZIP -> filter MHD KV (agency 48364282 + route_short_name 425xxx) inside the
+//   date window -> data_raw/kv_gtfs/ -> build_network.js -> guard -> keep new data or roll back.
+// Every file of the national feed is STREAMED line by line, so memory depends on the size
+// of the KV subset, not on the size of the source.
+// --force (or env FORCE=1/true) skips the pre-check (workflow_dispatch, tests).
+// Env TODAY / WINDOW_START override the dates (tests).
 
 const fs = require("fs");
 const path = require("path");
 const readline = require("readline");
 const { spawn, spawnSync } = require("child_process");
+const { addDays, todayStr, defaultWindowStart, lastActiveDate, dateRange } = require("./pipeline_dates.js");
+const { tripCountOn, activeServicesOn, dataRange } = require("./timetable.js");
 
 const ROOT = path.join(__dirname, "..");
 const SRC_URL = "https://data.jr.ggu.cz/results/latest/JDF_merged_GTFS.zip";
@@ -30,64 +33,65 @@ const VERIFY_SCRIPT = path.join(ROOT, "scripts", "verify_network.js");
 const AGENCY_ID_PREFIX = "JDFA-48364282";
 const LINE_RE = /^425\d{3}$/;
 
-// Prahy zdrave sady + max relativni pokles oproti predchozi verzi (docs/DATA_SOURCES.md -> Test/QA B).
-const THRESHOLDS = { lines: 20, stops: 140, trips: 9000 };
-const MAX_DROP_RATIO = 0.2;
+// Guard limits (docs/DATA_SOURCES.md -> Test/QA B).
+const GUARD = {
+  minDayRatio: 0.7,          // new trips per date vs. previous build, same date
+  minBytes: 20 * 1024,
+  maxBytes: 1.5 * 1024 * 1024,
+  box: { latMin: 50.10, latMax: 50.35, lonMin: 12.65, lonMax: 13.05 }, // Karlovy Vary area
+  warnValidDays: 14,
+  warnStopRatio: 0.8,
+  warnMinLines: 15,
+};
 
 function log(...args) {
   console.log(...args);
 }
 
-// --- CSV (stejna logika jako build_network.js parseCSV, radek-po-radku pro maly soubory) ---
-function parseCSV(txt) {
-  const rows = [];
-  let i = 0, f = "", row = [], q = false;
-  while (i < txt.length) {
-    const c = txt[i];
+// --- CSV -------------------------------------------------------------------
+
+// One CSV record -> fields. Fast path for the feed's usual form "a","b","c".
+function parseCsvLine(line) {
+  if (line.length > 1 && line[0] === '"' && line[line.length - 1] === '"') {
+    const parts = line.slice(1, -1).split('","');
+    if (!parts.some((p) => p.includes('"'))) return parts;
+  }
+  const out = [];
+  let f = "", q = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
     if (q) {
       if (c === '"') {
-        if (txt[i + 1] === '"') { f += '"'; i += 2; continue; }
-        q = false; i++; continue;
+        if (line[i + 1] === '"') { f += '"'; i++; continue; }
+        q = false; continue;
       }
-      f += c; i++; continue;
+      f += c; continue;
     }
-    if (c === '"') { q = true; i++; continue; }
-    if (c === ",") { row.push(f); f = ""; i++; continue; }
-    if (c === "\r") { i++; continue; }
-    if (c === "\n") { row.push(f); rows.push(row); row = []; f = ""; i++; continue; }
-    f += c; i++;
+    if (c === '"') { q = true; continue; }
+    if (c === ",") { out.push(f); f = ""; continue; }
+    f += c;
   }
-  if (f.length || row.length) { row.push(f); rows.push(row); }
-  const head = rows.shift();
-  return { head, rows: rows.filter((r) => r.length > 1).map((r) => Object.fromEntries(head.map((h, k) => [h, r[k]]))) };
+  out.push(f);
+  return out;
+}
+
+// True when the record ends inside a quoted field (the value continues on the next line).
+function hasOpenQuote(line) {
+  let count = 0;
+  for (let i = line.indexOf('"'); i !== -1; i = line.indexOf('"', i + 1)) count++;
+  return count % 2 === 1;
+}
+
+// A substring cut from a stream chunk may keep the whole chunk alive — copy what we keep.
+function own(s) {
+  return Buffer.from(s, "utf8").toString("utf8");
 }
 
 function toCSV(header, rows) {
   const esc = (v) => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
   const lines = [header.map(esc).join(",")];
-  for (const r of rows) lines.push(header.map((h) => esc(r[h])).join(","));
+  for (const r of rows) lines.push(r.map(esc).join(","));
   return lines.join("\n") + "\n";
-}
-
-// Rychly parser prvnich N poli radku (pro filtr stop_times.txt bez plneho parse+objekt).
-function parseFields(line, n) {
-  const out = [];
-  let i = 0, f = "", q = false;
-  while (i < line.length && out.length < n) {
-    const c = line[i];
-    if (q) {
-      if (c === '"') {
-        if (line[i + 1] === '"') { f += '"'; i += 2; continue; }
-        q = false; i++; continue;
-      }
-      f += c; i++; continue;
-    }
-    if (c === '"') { q = true; i++; continue; }
-    if (c === ",") { out.push(f); f = ""; i++; continue; }
-    f += c; i++;
-  }
-  out.push(f);
-  return out;
 }
 
 // --- extrakce ze ZIPu: unzip (Linux/GH Actions/git-bash), fallback tar/bsdtar (Windows) ---
@@ -102,59 +106,330 @@ function extractorArgs(extractor, zipPath, member) {
   return extractor === "unzip" ? ["-p", zipPath, member] : ["-xOf", zipPath, member];
 }
 
-// Male soubory (agency/routes/trips/stops/calendar/calendar_dates) -> cele do pameti.
-function extractText(extractor, zipPath, member, maxBuffer) {
-  const r = spawnSync(extractor, extractorArgs(extractor, zipPath, member), {
-    encoding: "utf8",
-    maxBuffer: maxBuffer || 250 * 1024 * 1024,
-  });
-  if (r.error) throw r.error;
-  if (!r.stdout) throw new Error(`Extrakce '${member}' selhala (prazdny vystup). stderr: ${r.stderr || ""}`);
-  return r.stdout;
-}
-
-// stop_times.txt (~1,38 GB) -> STREAM: filtr radek po radku, zapis primo na disk.
-function streamFilterStopTimes(extractor, zipPath, tripIdSet, outTmpPath) {
+// Streams one member of the ZIP. onRow(fields, col, line) — col maps column name -> index.
+// Rows whose field count differs from the header are skipped and counted.
+// Resolves with { head, total, skipped }.
+function streamCSV(extractor, zipPath, member, onRow, required = []) {
   return new Promise((resolve, reject) => {
-    const child = spawn(extractor, extractorArgs(extractor, zipPath, "stop_times.txt"), {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const child = spawn(extractor, extractorArgs(extractor, zipPath, member), { stdio: ["ignore", "pipe", "pipe"] });
     const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
-    const out = fs.createWriteStream(outTmpPath);
-    let header = null;
-    let total = 0, kept = 0;
-    const stopIds = new Set();
-    let stderrBuf = "";
-    let exitCode = null;
-    child.stderr.on("data", (d) => { stderrBuf += d; });
-    child.on("error", reject);
-    // Zaznamenat exit hned (posluchac musi byt zaregistrovany driv, nez muze udalost nastat) —
-    // NEcekat na 'exit' pro rozhodnuti o uspechu, jen pro diagnostiku (tar/unzip muze skoncit
-    // nenulove i pri uspesnem cteni; rozhodujici je, ze jsme prectli >0 radku a header existuje).
-    child.on("exit", (code) => { exitCode = code; });
+    let head = null, col = null, pending = null;
+    let total = 0, skipped = 0, failure = null;
+    let linesDone = false, exitCode;
+    let stderr = "";
 
-    rl.on("line", (line) => {
-      if (header === null) { header = line; out.write(line + "\n"); return; }
-      if (!line) return;
-      total++;
-      const fields = parseFields(line, 4); // trip_id, arrival_time, departure_time, stop_id
-      if (tripIdSet.has(fields[0])) {
-        kept++;
-        stopIds.add(fields[3]);
-        out.write(line + "\n");
+    const finish = () => {
+      if (!linesDone || exitCode === undefined) return;
+      if (failure) return reject(failure);
+      // unzip exits 1 for warnings only; anything else means the member was not read whole.
+      const exitOk = exitCode === 0 || (extractor === "unzip" && exitCode === 1);
+      if (!exitOk || head === null) {
+        return reject(new Error(`Extrakce '${member}' selhala (exit ${exitCode}). stderr: ${stderr}`));
+      }
+      if (pending !== null) skipped++;
+      if (skipped > 0) log(`CSV: ${member} — skipped ${skipped} malformed row(s)`);
+      resolve({ head, total, skipped });
+    };
+
+    child.stderr.on("data", (d) => { stderr += d; });
+    child.on("error", reject);
+    child.on("close", (code) => { exitCode = code === null ? -1 : code; finish(); });
+    rl.on("close", () => { linesDone = true; finish(); });
+
+    rl.on("line", (raw) => {
+      if (failure) return;
+      try {
+        if (head === null) {
+          head = parseCsvLine(own(raw.replace(/^\uFEFF/, "")));
+          col = Object.fromEntries(head.map((h, i) => [h, i]));
+          const missing = required.filter((name) => !(name in col));
+          if (missing.length) throw new Error(`${member}: chybi sloupec ${missing.join(", ")}`);
+          return;
+        }
+        let line = raw;
+        if (pending !== null) { line = pending + "\n" + raw; pending = null; }
+        else if (!line) return;
+        const fields = parseCsvLine(line);
+        if (fields.length !== head.length) {
+          if (hasOpenQuote(line) && line.length < 100000) { pending = line; return; }
+          total++;
+          skipped++;
+          return;
+        }
+        total++;
+        onRow(fields, col, line);
+      } catch (e) {
+        failure = e;
+        child.kill();
       }
     });
-    rl.on("close", () => {
-      out.end(() => {
-        if (header === null) {
-          reject(new Error(`Extrakce stop_times.txt neprodukovala zadny vystup (exit ${exitCode}). stderr: ${stderrBuf}`));
-        } else {
-          resolve({ total, kept, stopIds });
-        }
-      });
-    });
   });
 }
+
+// --- filter ----------------------------------------------------------------
+
+// National feed -> KV subset with services that still run on or after windowStart.
+// Order matters: agency, routes, trips, calendar, calendar_dates, services, stop_times, stops.
+async function filterFeed(extractor, zipPath, windowStart, kvDir, tmpDir) {
+  const stream = (member, required, onRow) => streamCSV(extractor, zipPath, member, onRow, required);
+
+  const agencyIds = new Set();
+  await stream("agency.txt", ["agency_id"], (f, col) => {
+    if (f[col.agency_id].startsWith(AGENCY_ID_PREFIX)) agencyIds.add(own(f[col.agency_id]));
+  });
+  if (agencyIds.size === 0) throw new Error(`Zadny agency_id nezacina na '${AGENCY_ID_PREFIX}' — zdroj se zmenil?`);
+  log(`FILTR: agency_id (DPKV) = ${agencyIds.size}`);
+
+  const routeIds = new Set();
+  const routes = [];
+  const routesInfo = await stream("routes.txt", ["route_id", "agency_id", "route_short_name"], (f, col) => {
+    if (agencyIds.has(f[col.agency_id]) && LINE_RE.test(f[col.route_short_name])) {
+      routeIds.add(own(f[col.route_id]));
+      routes.push(f.map(own));
+    }
+  });
+  if (routeIds.size === 0) throw new Error("Filtr routes.txt nenasel zadnou linku MHD KV (425xxx) — zdroj se zmenil?");
+  log(`FILTR: routes MHD KV (425xxx) = ${routeIds.size}`);
+
+  const allTrips = [];
+  const serviceIds = new Set();
+  const tripsInfo = await stream("trips.txt", ["route_id", "service_id", "trip_id", "trip_headsign", "direction_id"], (f, col) => {
+    if (!routeIds.has(f[col.route_id])) return;
+    const row = f.map(own);
+    allTrips.push(row);
+    serviceIds.add(row[col.service_id]);
+  });
+  if (allTrips.length === 0) throw new Error("Filtr trips.txt nenasel zadny spoj pro MHD KV routes — zdroj se zmenil?");
+  log(`FILTR: trips MHD KV = ${allTrips.length} (service_id: ${serviceIds.size})`);
+
+  const services = new Map(); // service_id -> {d,s,e,add,rem} as in the build
+  const calendarRows = new Map();
+  const DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+  const calendarInfo = await stream("calendar.txt", ["service_id", ...DAYS, "start_date", "end_date"], (f, col) => {
+    if (!serviceIds.has(f[col.service_id])) return;
+    const row = f.map(own);
+    calendarRows.set(row[col.service_id], row);
+    services.set(row[col.service_id], {
+      d: DAYS.map((day) => Number(row[col[day]])),
+      s: row[col.start_date], e: row[col.end_date], add: [], rem: [],
+    });
+  });
+
+  const dateStrings = new Map(); // one shared string per distinct date
+  const sharedDate = (s) => {
+    let d = dateStrings.get(s);
+    if (d === undefined) { d = own(s); dateStrings.set(d, d); }
+    return d;
+  };
+  const exceptionsInfo = await stream("calendar_dates.txt", ["service_id", "date", "exception_type"], (f, col) => {
+    if (f[col.date] < windowStart || !serviceIds.has(f[col.service_id])) return;
+    let service = services.get(f[col.service_id]);
+    if (!service) {
+      service = { d: null, s: null, e: null, add: [], rem: [] };
+      services.set(own(f[col.service_id]), service);
+    }
+    (f[col.exception_type] === "1" ? service.add : service.rem).push(sharedDate(f[col.date]));
+  });
+
+  const tripCol = Object.fromEntries(tripsInfo.head.map((h, i) => [h, i]));
+  const running = new Set();
+  for (const [serviceId, service] of services) {
+    if (lastActiveDate(service, windowStart) !== null) running.add(serviceId);
+  }
+  const trips = allTrips.filter((t) => running.has(t[tripCol.service_id]));
+  const tripIds = new Set(trips.map((t) => t[tripCol.trip_id]));
+  const keptServices = new Set(trips.map((t) => t[tripCol.service_id]));
+  log(`FILTR: window from ${windowStart} — trips ${trips.length} of ${allTrips.length}`);
+  if (trips.length === 0) throw new Error(`Zdroj nema zadny spoj MHD KV od ${windowStart}.`);
+
+  log("STREAMUJI stop_times.txt (~1,4 GB nekomprimovane, muze trvat minuty)...");
+  fs.mkdirSync(tmpDir, { recursive: true });
+  const stopTimesTmp = path.join(tmpDir, "stop_times.filtered.txt");
+  const out = fs.createWriteStream(stopTimesTmp);
+  const stopIds = new Set();
+  let kept = 0;
+  const stopTimesInfo = await stream("stop_times.txt", ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"], (f, col, line) => {
+    if (!tripIds.has(f[col.trip_id])) return;
+    if (kept === 0) out.write(Object.keys(col).join(",") + "\n"); // header, in source column order
+    kept++;
+    stopIds.add(own(f[col.stop_id]));
+    out.write(Buffer.from(line + "\n")); // Buffer = a copy, does not pin the source chunk
+  });
+  await new Promise((resolve, reject) => { out.on("error", reject); out.end(resolve); });
+  log(`FILTR: stop_times — precteno ${stopTimesInfo.total} radku, ponecheno ${kept}, zastavek pouzitych ${stopIds.size}`);
+  if (kept === 0) throw new Error("Stream filtr stop_times.txt neponechal zadny radek.");
+
+  const stops = [];
+  const stopsInfo = await stream("stops.txt", ["stop_id", "stop_name", "stop_lat", "stop_lon"], (f, col) => {
+    if (stopIds.has(f[col.stop_id])) stops.push(f.map(own));
+  });
+  log(`FILTR: stops pouzite v MHD KV = ${stops.length}`);
+
+  const calendar = [];
+  for (const [serviceId, row] of calendarRows) if (keptServices.has(serviceId)) calendar.push(row);
+  const calendarDates = [];
+  for (const serviceId of keptServices) {
+    const service = services.get(serviceId);
+    for (const d of service.add) calendarDates.push([serviceId, d, "1"]);
+    for (const d of service.rem) calendarDates.push([serviceId, d, "2"]);
+  }
+  log(`FILTR: calendar = ${calendar.length}, calendar_dates = ${calendarDates.length}`);
+
+  fs.mkdirSync(kvDir, { recursive: true });
+  fs.writeFileSync(path.join(kvDir, "routes.txt"), toCSV(routesInfo.head, routes));
+  fs.writeFileSync(path.join(kvDir, "trips.txt"), toCSV(tripsInfo.head, trips));
+  fs.writeFileSync(path.join(kvDir, "stops.txt"), toCSV(stopsInfo.head, stops));
+  fs.writeFileSync(path.join(kvDir, "calendar.txt"), toCSV(calendarInfo.head, calendar));
+  fs.writeFileSync(path.join(kvDir, "calendar_dates.txt"), toCSV(["service_id", "date", "exception_type"], calendarDates));
+  fs.copyFileSync(stopTimesTmp, path.join(kvDir, "stop_times.txt"));
+  log(`OK, ${path.relative(ROOT, kvDir)} prepsano.`);
+
+  return {
+    trips: trips.length,
+    allTrips: allTrips.length,
+    skipped: [routesInfo, tripsInfo, calendarInfo, exceptionsInfo, stopTimesInfo, stopsInfo].reduce((n, i) => n + i.skipped, 0),
+  };
+}
+
+// --- guard -----------------------------------------------------------------
+
+// Structural problems that would break the app.
+function integrityErrors(net) {
+  for (const key of ["meta", "stops", "patterns", "trips", "services"]) {
+    if (!net || !net[key] || typeof net[key] !== "object") return [`network.json: missing "${key}"`];
+  }
+  const errors = [];
+  for (const [pid, p] of Object.entries(net.patterns)) {
+    if (!Array.isArray(p.stops) || !Array.isArray(p.off) || p.off.length !== p.stops.length) errors.push(`pattern ${pid}: off/stops length`);
+    else if (p.stops.some((s) => !net.stops[s])) errors.push(`pattern ${pid}: unknown stop`);
+  }
+  for (const [pid, trips] of Object.entries(net.trips)) {
+    const p = net.patterns[pid];
+    if (!p) { errors.push(`trips: unknown pattern ${pid}`); continue; }
+    for (const t of trips) {
+      if (!net.services[t[1]]) errors.push(`pattern ${pid}: trip with unknown service ${t[1]}`);
+      if (t[2] && t[2].length !== p.stops.length) errors.push(`pattern ${pid}: trip offsets length`);
+    }
+  }
+  const { latMin, latMax, lonMin, lonMax } = GUARD.box;
+  for (const s of Object.values(net.stops)) {
+    if (!(s.lat >= latMin && s.lat <= latMax && s.lon >= lonMin && s.lon <= lonMax)) {
+      errors.push(`stop "${s.n}": coordinates ${s.lat},${s.lon} outside the KV area`);
+    }
+  }
+  return errors.length > 5 ? [...errors.slice(0, 5), `... and ${errors.length - 5} more integrity errors`] : errors;
+}
+
+// Lines and stops that have at least one trip on any of the dates.
+function servedOn(net, dates) {
+  const active = new Set();
+  for (const d of dates) for (const id of activeServicesOn(net, d)) active.add(id);
+  const lines = new Set(), stops = new Set();
+  for (const [pid, trips] of Object.entries(net.trips)) {
+    if (!trips.some((t) => active.has(t[1]))) continue;
+    lines.add(net.patterns[pid].line);
+    for (const s of net.patterns[pid].stops) stops.add(s);
+  }
+  return { lines, stops };
+}
+
+function countsOf(net) {
+  return {
+    lines: net.meta.lines.length,
+    stops: Object.keys(net.stops).length,
+    patterns: Object.keys(net.patterns).length,
+    trips: Object.values(net.trips).reduce((n, t) => n + t.length, 0),
+    services: Object.keys(net.services).length,
+  };
+}
+
+// New build vs. the previous one. `prev` may be null (first build) or have the old schema.
+function runChecks(prev, net, sizeBytes, today) {
+  const failures = integrityErrors(net);
+  const warnings = [];
+  if (sizeBytes < GUARD.minBytes || sizeBytes > GUARD.maxBytes) {
+    failures.push(`file size ${(sizeBytes / 1024).toFixed(0)} KB outside ${GUARD.minBytes / 1024}–${GUARD.maxBytes / 1024} KB`);
+  }
+  if (failures.length > 0) return { failures, warnings, perDay: [], counts: null };
+
+  const perDay = dateRange(today, addDays(today, 6)).map((date) => ({
+    date,
+    prev: prev ? tripCountOn(prev, date) : null,
+    next: tripCountOn(net, date),
+  }));
+  const dropped = perDay.filter((x) => x.prev > 0 && x.next < GUARD.minDayRatio * x.prev);
+  if (dropped.length) {
+    failures.push(`trips dropped below ${GUARD.minDayRatio * 100} % of the previous build on: ${dropped.map((x) => `${x.date} (${x.prev} -> ${x.next})`).join(", ")}`);
+  }
+  if (perDay[0].prev > 0 && perDay[0].next === 0) failures.push(`no trips today (${today}) although the previous build has ${perDay[0].prev}`);
+
+  const { validUntil } = dataRange(net);
+  // Replacing data with a build that has nothing from today on would only throw away the
+  // weeks the app uses as its "orientační" fallback.
+  if (!validUntil || validUntil < today) failures.push(`the source has no timetable from today on (valid until ${validUntil})`);
+  else if (validUntil < addDays(today, GUARD.warnValidDays)) warnings.push(`timetable is valid only until ${validUntil}`);
+
+  if (prev) {
+    const twoWeeks = dateRange(today, addDays(today, 13));
+    const before = servedOn(prev, twoWeeks), after = servedOn(net, twoWeeks);
+    const lost = [...before.lines].filter((l) => !after.lines.has(l));
+    if (lost.length) warnings.push(`lines running in the previous build but not in the new one (next 14 days): ${lost.join(", ")}`);
+    if (after.stops.size < GUARD.warnStopRatio * before.stops.size) {
+      warnings.push(`served stops dropped: ${before.stops.size} -> ${after.stops.size}`);
+    }
+  }
+  if (net.meta.lines.length < GUARD.warnMinLines) warnings.push(`only ${net.meta.lines.length} lines`);
+
+  return { failures, warnings, perDay, counts: countsOf(net) };
+}
+
+function reportText(net, result, sizeBytes) {
+  const ok = result.failures.length === 0;
+  const out = [`## update-data: ${ok ? "PASS" : "FAIL"}`, ""];
+  if (result.counts) {
+    const c = result.counts;
+    out.push(`- window: ${net.meta.windowStart} – valid until ${net.meta.validUntil}`);
+    out.push(`- lines ${c.lines}, stops ${c.stops}, patterns ${c.patterns}, trips ${c.trips}, services ${c.services}, size ${(sizeBytes / 1024).toFixed(0)} KB`);
+    out.push("", "| date | previous | new |", "|---|---|---|");
+    for (const x of result.perDay) out.push(`| ${x.date} | ${x.prev === null ? "–" : x.prev} | ${x.next} |`);
+  }
+  if (result.warnings.length) out.push("", "**Warnings**", ...result.warnings.map((w) => `- ${w}`));
+  if (result.failures.length) out.push("", "**Failures**", ...result.failures.map((f) => `- ${f}`));
+  return out.join("\n") + "\n";
+}
+
+function writeSummary(text) {
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, text + "\n");
+}
+
+function readNetwork(file) {
+  if (!fs.existsSync(file)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function runGuard(prev, today) {
+  let net;
+  try {
+    net = JSON.parse(fs.readFileSync(NETWORK_JSON, "utf8"));
+  } catch (e) {
+    const result = { failures: [`network.json neni validni JSON: ${e.message}`], warnings: [], perDay: [], counts: null };
+    return { result, report: reportText(null, result, 0) };
+  }
+  const sizeBytes = fs.statSync(NETWORK_JSON).size;
+  const result = runChecks(prev, net, sizeBytes, today);
+
+  const vr = spawnSync(process.execPath, [VERIFY_SCRIPT], { cwd: ROOT, encoding: "utf8" });
+  console.log((vr.stdout || "") + (vr.stderr || ""));
+  if (vr.status !== 0) result.failures.push("verify_network.js failed (see the log above)");
+
+  return { result, report: reportText(net, result, sizeBytes) };
+}
+
+// --- main ------------------------------------------------------------------
 
 function parseHeaderValue(headersText, name) {
   const re = new RegExp("^" + name + ":\\s*(.+?)\\r?$", "gim");
@@ -172,7 +447,7 @@ function isForced() {
   return process.argv.includes("--force") || flag === "1" || flag === "true";
 }
 
-// Levny pre-check bez stazeni celeho ZIPu (123 MB) — jen HTTP HEAD hlavicky.
+// Levny pre-check bez stazeni celeho ZIPu — jen HTTP HEAD hlavicky.
 function headLastModified(url) {
   const r = spawnSync("curl", ["-sI", "-f", "--connect-timeout", "30", "--max-time", "60", url], { encoding: "utf8" });
   if (r.status !== 0 || !r.stdout) return null;
@@ -188,83 +463,19 @@ function readState(statePath) {
   }
 }
 
-function countTrips(net) {
-  let n = 0;
-  for (const pid in net.trips) n += net.trips[pid].length;
-  return n;
-}
-
-function readCounts(networkJsonPath) {
-  if (!fs.existsSync(networkJsonPath)) return null;
-  try {
-    const net = JSON.parse(fs.readFileSync(networkJsonPath, "utf8"));
-    return {
-      lines: (net.meta && net.meta.lines && net.meta.lines.length) || 0,
-      stops: Object.keys(net.stops || {}).length,
-      trips: countTrips(net),
-    };
-  } catch {
-    return null;
-  }
-}
-
-function runGuard(prevCounts) {
-  const reasons = [];
-  let net;
-  try {
-    net = JSON.parse(fs.readFileSync(NETWORK_JSON, "utf8"));
-    log("GUARD: network.json je validni JSON — OK");
-  } catch (e) {
-    return { ok: false, reasons: [`network.json neni validni JSON: ${e.message}`] };
-  }
-
-  const counts = {
-    lines: (net.meta && net.meta.lines && net.meta.lines.length) || 0,
-    stops: Object.keys(net.stops || {}).length,
-    trips: countTrips(net),
-  };
-  log(`GUARD: pocty — linky=${counts.lines} zastavky=${counts.stops} spoje=${counts.trips}`);
-
-  for (const key of Object.keys(THRESHOLDS)) {
-    if (counts[key] < THRESHOLDS[key]) {
-      reasons.push(`${key}=${counts[key]} < prah ${THRESHOLDS[key]}`);
-    } else {
-      log(`GUARD: prah ${key} >= ${THRESHOLDS[key]} — OK (${counts[key]})`);
-    }
-  }
-
-  if (prevCounts) {
-    for (const key of Object.keys(THRESHOLDS)) {
-      if (prevCounts[key] > 0) {
-        const drop = 1 - counts[key] / prevCounts[key];
-        if (drop > MAX_DROP_RATIO) {
-          reasons.push(`${key} pokles o ${(drop * 100).toFixed(1)}% oproti predchozi verzi (${prevCounts[key]} -> ${counts[key]}), limit ${MAX_DROP_RATIO * 100}%`);
-        } else {
-          log(`GUARD: pokles ${key} ${(drop * 100).toFixed(1)}% <= ${MAX_DROP_RATIO * 100}% — OK`);
-        }
-      }
-    }
-  } else {
-    log("GUARD: zadna predchozi verze network.json — relativni pokles se neposuzuje");
-  }
-
-  const vr = spawnSync(process.execPath, [VERIFY_SCRIPT], { cwd: ROOT, encoding: "utf8" });
-  const vrOut = (vr.stdout || "") + (vr.stderr || "");
-  console.log(vrOut);
-  if (vr.status !== 0) {
-    reasons.push("verify_network.js NEPROSEL (viz vystup vyse)");
-  } else {
-    log("GUARD: verify_network.js prosel cely — OK");
-  }
-
-  return { ok: reasons.length === 0, reasons, counts };
+// lastChecked changes on every successful run, so the workflow commits daily — that also
+// keeps GitHub from disabling the schedule after 60 days without activity.
+function writeState(state) {
+  fs.mkdirSync(path.dirname(STATE_PATH), { recursive: true });
+  fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 2) + "\n");
+  log(`STAV: zapsano ${path.relative(ROOT, STATE_PATH)}`);
 }
 
 async function main() {
   const t0 = Date.now();
-  const force = isForced();
+  const seconds = () => ((Date.now() - t0) / 1000).toFixed(1);
 
-  if (force) {
+  if (isForced()) {
     log("PRE-CHECK: preskoceno (--force/FORCE) — stahuji vzdy.");
   } else {
     log(`PRE-CHECK: HEAD ${SRC_URL} ...`);
@@ -275,7 +486,9 @@ async function main() {
       const state = readState(STATE_PATH);
       if (state && state.lastModified === remoteLM) {
         log(`PRE-CHECK: zdroj beze zmeny (Last-Modified: ${remoteLM}) — preskoceno, nestahuji.`);
-        log(`\nCELKEM: preskoceno za ${((Date.now() - t0) / 1000).toFixed(1)} s.`);
+        writeState({ ...state, lastChecked: new Date().toISOString() });
+        writeSummary(`## update-data: source unchanged\n\n- Last-Modified: ${remoteLM}\n`);
+        log(`\nCELKEM: preskoceno za ${seconds()} s.`);
         return;
       }
       log(`PRE-CHECK: zdroj zmenen (${(state && state.lastModified) || "(zadny predchozi stav)"} -> ${remoteLM}) — pokracuji.`);
@@ -285,9 +498,14 @@ async function main() {
   rmrf(TMP_DIR);
   fs.mkdirSync(TMP_DIR, { recursive: true });
 
-  let guardResult = null;
+  const rollback = () => {
+    if (fs.existsSync(NETWORK_BACKUP)) {
+      fs.copyFileSync(NETWORK_BACKUP, NETWORK_JSON);
+      log("ROLLBACK: puvodni data/network.json obnoveno.");
+    }
+  };
+
   try {
-    // 1) stahnout ZIP
     log(`STAHUJI ${SRC_URL} ...`);
     const dl = spawnSync(
       "curl",
@@ -301,121 +519,57 @@ async function main() {
     if (zipSize < 10 * 1024 * 1024) {
       throw new Error(`Stazeny ZIP je podezrele maly (${zipSize} B) — pravdepodobne chyba/HTML misto dat.`);
     }
-    const headersText = fs.readFileSync(HEADERS_PATH, "utf8");
-    const lastModified = parseHeaderValue(headersText, "Last-Modified");
+    const lastModified = parseHeaderValue(fs.readFileSync(HEADERS_PATH, "utf8"), "Last-Modified");
     log(`OK, ZIP ${(zipSize / 1024 / 1024).toFixed(1)} MB, Last-Modified: ${lastModified}`);
 
     const extractor = detectExtractor();
     log(`Extraktor: ${extractor}`);
 
-    // 2) filtr — agency -> routes -> trips (male soubory, cele v pameti)
-    const agencyText = extractText(extractor, ZIP_PATH, "agency.txt");
-    const { rows: agencyRows } = parseCSV(agencyText);
-    const agencyIds = new Set(agencyRows.filter((a) => a.agency_id.startsWith(AGENCY_ID_PREFIX)).map((a) => a.agency_id));
-    if (agencyIds.size === 0) throw new Error(`Zadny agency_id nezacina na '${AGENCY_ID_PREFIX}' — zdroj se zmenil?`);
-    log(`FILTR: agency_id (DPKV) = ${agencyIds.size}`);
+    const today = todayStr();
+    const windowStart = defaultWindowStart(); // computed once, handed to the build
+    await filterFeed(extractor, ZIP_PATH, windowStart, KV_DIR, TMP_DIR);
 
-    const routesText = extractText(extractor, ZIP_PATH, "routes.txt");
-    const { head: routesHead, rows: routesAll } = parseCSV(routesText);
-    const routesKV = routesAll.filter((r) => agencyIds.has(r.agency_id) && LINE_RE.test(r.route_short_name));
-    const routeIds = new Set(routesKV.map((r) => r.route_id));
-    if (routeIds.size === 0) throw new Error("Filtr routes.txt nenasel zadnou linku MHD KV (425xxx) — zdroj se zmenil?");
-    log(`FILTR: routes MHD KV (425xxx) = ${routeIds.size}`);
-
-    const tripsText = extractText(extractor, ZIP_PATH, "trips.txt", 250 * 1024 * 1024);
-    const { head: tripsHead, rows: tripsAll } = parseCSV(tripsText);
-    const tripsKV = tripsAll.filter((t) => routeIds.has(t.route_id));
-    const tripIds = new Set(tripsKV.map((t) => t.trip_id));
-    const serviceIds = new Set(tripsKV.map((t) => t.service_id));
-    if (tripIds.size === 0) throw new Error("Filtr trips.txt nenasel zadny spoj pro MHD KV routes — zdroj se zmenil?");
-    log(`FILTR: trips MHD KV = ${tripIds.size} (service_id: ${serviceIds.size})`);
-
-    // 3) stop_times.txt — STREAM filtr podle tripIds
-    log("STREAMUJI stop_times.txt (~1,38 GB nekomprimovane, muze trvat minuty)...");
-    const stTmpPath = path.join(TMP_DIR, "stop_times.filtered.txt");
-    const { total, kept, stopIds } = await streamFilterStopTimes(extractor, ZIP_PATH, tripIds, stTmpPath);
-    log(`FILTR: stop_times — precteno ${total} radku, ponecheno ${kept}, zastavek pouzitych ${stopIds.size}`);
-    if (kept === 0) throw new Error("Stream filtr stop_times.txt neponechal zadny radek.");
-
-    // 4) stops/calendar/calendar_dates (male soubory)
-    const stopsText = extractText(extractor, ZIP_PATH, "stops.txt");
-    const { head: stopsHead, rows: stopsAll } = parseCSV(stopsText);
-    const stopsKV = stopsAll.filter((s) => stopIds.has(s.stop_id));
-    log(`FILTR: stops pouzite v MHD KV = ${stopsKV.length}`);
-
-    const calText = extractText(extractor, ZIP_PATH, "calendar.txt");
-    const { head: calHead, rows: calAll } = parseCSV(calText);
-    const calKV = calAll.filter((c) => serviceIds.has(c.service_id));
-
-    const calDatesText = extractText(extractor, ZIP_PATH, "calendar_dates.txt");
-    const { head: calDatesHead, rows: calDatesAll } = parseCSV(calDatesText);
-    const calDatesKV = calDatesAll.filter((c) => serviceIds.has(c.service_id));
-    log(`FILTR: calendar = ${calKV.length}, calendar_dates = ${calDatesKV.length}`);
-
-    // 5) zapsat data_raw/kv_gtfs/ (prepsat stare)
-    fs.mkdirSync(KV_DIR, { recursive: true });
-    fs.writeFileSync(path.join(KV_DIR, "routes.txt"), toCSV(routesHead, routesKV));
-    fs.writeFileSync(path.join(KV_DIR, "trips.txt"), toCSV(tripsHead, tripsKV));
-    fs.writeFileSync(path.join(KV_DIR, "stops.txt"), toCSV(stopsHead, stopsKV));
-    fs.writeFileSync(path.join(KV_DIR, "calendar.txt"), toCSV(calHead, calKV));
-    fs.writeFileSync(path.join(KV_DIR, "calendar_dates.txt"), toCSV(calDatesHead, calDatesKV));
-    fs.copyFileSync(stTmpPath, path.join(KV_DIR, "stop_times.txt"));
-    log(`OK, data_raw/kv_gtfs/ prepsano.`);
-
-    // 6) zaloha soucasneho network.json + jeho pocty (pro relativni pokles v guardu)
-    const prevCounts = readCounts(NETWORK_JSON);
+    const prev = readNetwork(NETWORK_JSON);
     if (fs.existsSync(NETWORK_JSON)) fs.copyFileSync(NETWORK_JSON, NETWORK_BACKUP);
 
-    // 7) build
     log("BUILD: spoustim build_network.js ...");
-    const build = spawnSync(process.execPath, [BUILD_SCRIPT], { cwd: ROOT, encoding: "utf8" });
-    console.log(build.stdout || "");
+    const buildArgs = [BUILD_SCRIPT, `--window-start=${windowStart}`, `--source-url=${SRC_URL}`, `--zip-bytes=${zipSize}`];
+    if (lastModified) buildArgs.push(`--last-modified=${lastModified}`);
+    const build = spawnSync(process.execPath, buildArgs, { cwd: ROOT, encoding: "utf8" });
+    console.log((build.stdout || "") + (build.stderr || ""));
     if (build.status !== 0) {
       throw new Error(`build_network.js selhal (exit ${build.status}): ${build.stderr || ""}`);
     }
 
-    // 8) guard
     log("\n=== GUARD ===");
-    guardResult = runGuard(prevCounts);
+    const { result, report } = runGuard(prev, today);
+    log(report);
+    writeSummary(report);
+    log(`MEMORY: update_data.js peak RSS ${Math.round(process.resourceUsage().maxRSS / 1024)} MB`);
 
-    if (!guardResult.ok) {
-      log("\nGUARD SELHAL:");
-      for (const r of guardResult.reasons) log(" - " + r);
-      if (fs.existsSync(NETWORK_BACKUP)) {
-        fs.copyFileSync(NETWORK_BACKUP, NETWORK_JSON);
-        log("ROLLBACK: puvodni data/network.json obnoveno.");
-      } else {
-        fs.rmSync(NETWORK_JSON, { force: true });
-        log("ROLLBACK: zadna predchozi verze nebyla k dispozici, nove (spatne) network.json smazano.");
-      }
+    if (result.failures.length > 0) {
+      if (prev) rollback();
+      else fs.rmSync(NETWORK_JSON, { force: true });
       rmrf(TMP_DIR);
-      log(`\nCELKEM: SELHALO za ${((Date.now() - t0) / 1000).toFixed(1)} s.`);
+      log(`\nCELKEM: SELHALO za ${seconds()} s.`);
       process.exitCode = 1;
       return;
     }
 
-    // 9) stavovy soubor (jen pri uspechu)
-    const state = {
-      lastModified,
-      size: zipSize,
-      updatedAt: new Date().toISOString(),
-      counts: guardResult.counts,
-    };
-    fs.mkdirSync(path.dirname(STATE_PATH), { recursive: true });
-    fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 2) + "\n");
-    log(`\nSTAV: zapsano ${STATE_PATH}`);
+    const now = new Date().toISOString();
+    writeState({ lastModified, size: zipSize, updatedAt: now, lastChecked: now, counts: result.counts });
 
     rmrf(TMP_DIR);
-    log(`\nCELKEM: OK za ${((Date.now() - t0) / 1000).toFixed(1)} s. Guard prosel, data/network.json aktualizovano.`);
+    log(`\nCELKEM: OK za ${seconds()} s. Guard prosel, data/network.json aktualizovano.`);
   } catch (e) {
     console.error("\nCHYBA:", e.message);
-    if (fs.existsSync(NETWORK_BACKUP)) {
-      fs.copyFileSync(NETWORK_BACKUP, NETWORK_JSON);
-      log("ROLLBACK: puvodni data/network.json obnoveno.");
-    }
+    writeSummary(`## update-data: FAIL\n\n- ${e.message}\n`);
+    rollback();
     rmrf(TMP_DIR);
     process.exitCode = 1;
   }
 }
 
-main();
+module.exports = { parseCsvLine, streamCSV, detectExtractor, filterFeed, integrityErrors, runChecks, reportText };
+
+if (require.main === module) main();
