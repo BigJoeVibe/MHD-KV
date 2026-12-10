@@ -150,12 +150,12 @@ day-level board cache, stop-name dedup in the build.
 ---
 
 ## RESULT (executor fills in)
-**P1-0 … P1-15 done, merged to `main` and live on Pages. Open: tag `v0.4.0` (no data run since the merge yet).**
+**P1-0 … P1-15 done, merged to `main`, live on Pages and tagged `v0.4.0`. Open: first data run after the merge.**
 
 - **Commits / tags:**
   - Before the branch: docs commit `7ad6f23` on `main` (pushed); tag `v0.3.0` at `bb3fb91` (pushed).
   - Branch `feat/phase1-quality`: 19 commits, `e238d96` … `21fab08`; merge commit on `main`: `ba65290`.
-  - `v0.4.0` is **not tagged**. After a green data run: `git tag v0.4.0 ba65290 && git push origin v0.4.0`.
+  - Tag `v0.4.0` at `ba65290` (pushed), on the owner's instruction without waiting for a data run.
 - **Tests (run_tests summary, CI run):**
   - `run_tests.js`: 6/6 suites in about 4 s, also after the merge. `verify_network.js` on live data: 19 PASS, 0 FAIL.
   - CI `test.yml` green on the branch (run 48640483753) and on `main` (run 48640775248).

@@ -7,7 +7,7 @@ Backlog byl přesunut do `TASK.md`.
 
 ---
 
-## 2026-12-10 — v0.4.0 (Phase 1 "Quality & cleanup") — merged to `main`, tag waits for a green data run
+## 2026-12-10 — v0.4.0 (Phase 1 "Quality & cleanup") — merged to `main`, tagged `v0.4.0`
 
 - **The app says what it does not know:** a banner when the timetable has not been refreshed for over 3 days, the
   stop named when a saved route no longer matches, a load error with „Zkusit znovu“, a note on the last data
