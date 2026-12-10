@@ -172,7 +172,7 @@ function findPatterns(net, line, fromName, toName) {
   });
 }
 
-// Nekolik paterizch linek/domovskych smeru - staci, ze JEDNA z nich ma vsedni > vikend
+// Nekolik paterizch linek a smeru - staci, ze JEDNA z nich ma vsedni > vikend
 // (odolne vuci pripadnemu pretrasovani jedne konkretni linky mezi obnovami dat, misto
 // natvrdo linky 3 - HF-4).
 const BACKBONE_ROUTES = [

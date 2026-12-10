@@ -1,5 +1,5 @@
 // Node test pro scripts/routing.js — spustit: node scripts/routing.test.js
-// Vypisuje citelne vysledky routingu pro testovaci sadu (huby + domovske zastavky).
+// Vypisuje citelne vysledky routingu pro testovaci sadu (huby + dalsi bezne zastavky).
 //
 // POZOR (H1a, 2026-07-23): search() uz nefiltruje pres topologicky Pareto (transfers,
 // totalHops) — vraci VSECHNY rozumne (dedup) varianty, klidne desitky/stovky pro
