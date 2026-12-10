@@ -187,11 +187,12 @@ for (const t of windowTrips) {
   const times = rows.map(r => toMin(r.departure_time || r.arrival_time));
   const start = times[0];
   const offs = times.map(x => x - start);
-  const key = line + '|' + t.direction_id + '|' + seqStops.join(',');
+  const dir = t.direction_id || '0'; // optional in GTFS
+  const key = line + '|' + dir + '|' + seqStops.join(',');
   let pid = patKey[key];
   if (pid === undefined) {
     pid = 'P' + (pc++); patKey[key] = pid;
-    patterns[pid] = { line, dir: +t.direction_id, headsign: t.trip_headsign, stops: seqStops, off: offs };
+    patterns[pid] = { line, dir: +dir, headsign: t.trip_headsign, stops: seqStops, off: offs };
     tripsByPat[pid] = [];
   }
   tripCount++;
