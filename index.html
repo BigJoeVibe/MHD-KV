@@ -1070,7 +1070,7 @@ function coverageNoticeHtml(cov, selected) {
   let html = `<div class="data-banner">Pro ${formatDataDate(selected)} zatím nemám jízdní řád – data v aplikaci platí do ${formatDataDate(cov.validUntil)}.</div>`;
   if (cov.date) {
     const ref = new Date(Number(cov.date.slice(0, 4)), Number(cov.date.slice(4, 6)) - 1, Number(cov.date.slice(6, 8)));
-    html += `<div class="orient-label">Orientačně podle jízdního řádu z ${CZ_DAYS[ref.getDay()]} ${formatDataDate(cov.date)} – skutečné časy se mohou lišit, ověřte na dpkv.cz.</div>`;
+    html += `<div class="orient-label">Orientačně podle jízdního řádu ze dne ${formatDataDate(cov.date)} (${CZ_DAYS[ref.getDay()]}) – skutečné časy se mohou lišit, ověřte na dpkv.cz.</div>`;
   }
   return html;
 }
