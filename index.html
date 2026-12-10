@@ -1731,6 +1731,11 @@ function renderSettings() {
   html += `Tip: klepnutím na číslo linky otevřeš její jízdní řád na dpkv.cz.`;
   html += `</div></div>`;
 
+  html += `<div class="settings-section"><div class="settings-title">O aplikaci</div>`;
+  html += `<div style="padding:14px;font-size:0.8rem;color:var(--text2);line-height:1.7">`;
+  html += `Neoficiální aplikace, nejde o službu Dopravního podniku Karlovy Vary. Jízdní řády: CIS JŘ (Ministerstvo dopravy ČR) přes JrUtil. Polohy zastávek © přispěvatelé OpenStreetMap (ODbL). Časy vždy ověřte na dpkv.cz.`;
+  html += `</div></div>`;
+
   document.getElementById('content').innerHTML = html;
 }
 
