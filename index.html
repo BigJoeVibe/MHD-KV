@@ -761,17 +761,34 @@ function renderStaleBanner() {
     : '';
 }
 
-fetch('data/network.json')
-  .then(r => { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
-  .then(net => {
-    NET = net;
-    netStatus = 'ready';
-    if (['departures', 'board', 'search', 'settings'].includes(currentTab)) render();
-  })
-  .catch(() => {
-    netStatus = 'error';
-    if (['departures', 'board', 'search', 'settings'].includes(currentTab)) render();
-  });
+// `options` lets a retry bypass the HTTP cache. Every tab re-renders on load and on error.
+function loadNetwork(options) {
+  netStatus = 'loading';
+  fetch('data/network.json', options)
+    .then(r => { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+    .then(net => {
+      NET = net;
+      netStatus = 'ready';
+      render();
+    })
+    .catch(() => {
+      netStatus = 'error';
+      render();
+    });
+}
+loadNetwork();
+
+// "Zkusit znovu": fetch again without reloading the page.
+function retryLoad() {
+  loadNetwork({ cache: 'reload' });
+  loadDataState();
+  render();
+}
+
+function loadErrorHtml() {
+  const text = navigator.onLine === false ? 'Nejsi připojený k internetu.' : 'Data se nepodařilo načíst.';
+  return `<div class="search-error">${text}<br><button class="edit-btn" onclick="retryLoad()">Zkusit znovu</button></div>`;
+}
 
 // ============================================================
 // HELPERS
@@ -952,7 +969,7 @@ function renderDepartureCards() {
     return;
   }
   if (netStatus === 'error') {
-    el.innerHTML = `<div class="search-error">Data se nepodařilo načíst.</div>`;
+    el.innerHTML = loadErrorHtml();
     return;
   }
 
@@ -1351,7 +1368,7 @@ function renderBoard() {
     return;
   }
   if (netStatus === 'error') {
-    document.getElementById('content').innerHTML = `<div class="search-error">Data se nepodařilo načíst.</div>`;
+    document.getElementById('content').innerHTML = loadErrorHtml();
     return;
   }
 
@@ -1412,7 +1429,7 @@ function renderSearch() {
     return;
   }
   if (netStatus === 'error') {
-    document.getElementById('content').innerHTML = `<div class="search-error">Data se nepodařilo načíst.</div>`;
+    document.getElementById('content').innerHTML = loadErrorHtml();
     return;
   }
 
@@ -1640,7 +1657,7 @@ function setSetting(key, raw) {
 
 function renderSettings() {
   const hm = (m) => m % 60 === 0 ? `${m / 60} h` : `${Math.floor(m / 60)},${(m % 60) / 6} h`;
-  let html = '';
+  let html = netStatus === 'error' ? loadErrorHtml() : '';
   if (!storageOk) html += `<div class="search-error">Prohlížeč nedovolil uložení — změny platí jen do zavření stránky.</div>`;
 
   html += `<div class="settings-section"><div class="settings-title">Hledat</div>`;
