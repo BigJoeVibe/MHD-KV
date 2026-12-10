@@ -41,7 +41,7 @@ Backlog byl přesunut do `TASK.md`.
   Sekce „Verze dat" nově ukazuje skutečné datum `network.json` (dřív natvrdo 12. 5. 2026).
 - **Vlastní Moje trasy:** editor skupin a tras (`renderRouteEditor`), režim přestupů u každé trasy,
   Export/Import + Vrátit zpět + Výchozí trasy. `ROUTE_GROUPS` (natvrdo) nahrazeno `routeGroups`
-  z prohlížeče, výchozí = Domov–Centrum jako dřív.
+  z prohlížeče, výchozí = Výchozí trasy jako dřív.
 - **`scripts/journey.js` — `planBoard(opts.transfers)`:** `'gain'` (výchozí, beze změny chování),
   `'direct'` (jen přímé; když přímý neexistuje, ukáže přestupy, aby karta nebyla prázdná), `'all'`
   (bez pravidel 3+4). `opts.minTransfer` se předává do `planJourney`.
@@ -298,7 +298,7 @@ Backlog byl přesunut do `TASK.md`.
   rows detouring more than `maxDetour` (default 10) past the best direct ride are dropped unless no
   direct exists at all, sorted by `depMin`, `limit: 6` by default.
 - **`index_raw.html`/`index.html` — `Odjezdy` tab replaced by `Moje trasy`** (internal id
-  `departures` kept unchanged): renders a hardcoded `ROUTE_GROUPS` ("Domov–Centrum": Krátká↔Tržnice,
+  `departures` kept unchanged): renders a hardcoded `ROUTE_GROUPS` ("Výchozí trasy": Krátká↔Tržnice,
   Okružní↔Tržnice) as one card per pair via `planBoard`, replacing the old `DATA.routes` /
   `travelMinutes` loop that caused the wrong-arrival-time bug (board said 1:28, reality 1:30). Each
   group gets a `Tam`/`Zpět` toggle (reuses the Teď/Jindy toggle markup) that swaps every pair in the
@@ -562,7 +562,7 @@ Backlog byl přesunut do `TASK.md`.
 
 - **`scripts/routing.js`** — topologický routing (bez času): `search()` najde přímé spoje + 1 přestup přes libovolnou sdílenou zastávku (varianta 1B), dedup, Pareto filtr dominovaných variant, řazení (přestupy → hub → délka). Bez závislostí, funguje v Node i prohlížeči.
 - **Nález a oprava:** okružní patterny (linka 12, P5) obsahují stejné ID zastávky 2×; `indexOf` počítal `hops` ze špatného výskytu (záporná hodnota). Opraveno výpočtem z `stopsAfter()` slice.
-- **`scripts/routing.test.js`** — Node test nad testovací sadou (huby + domovské zastávky). **`scripts/verify_network.js`** — 14 sanity kontrol dat, vše PASS.
+- **`scripts/routing.test.js`** — Node test nad testovací sadou (huby + hlavní zastávky). **`scripts/verify_network.js`** — 14 sanity kontrol dat, vše PASS.
 - Namátkově ověřeno proti reálnému JŘ DPKV (linka 3, linka 13) — pořadí zastávek i počty hopů sedí přesně.
 
 ## 2026-07-21 (3) — v0.1.0 (git: repo napojeno na GitHub)
@@ -588,7 +588,7 @@ Backlog byl přesunut do `TASK.md`.
 - Rešerše zdrojů: OSM (Overpass) má jen část linek KV → nestačí; DPKV DIC portál = interní API (ToS) → jen ruční kontrola.
 - Nalezen autoritativní zdroj: **CIS JŘ → GTFS přes JrUtil** (`data.jr.ggu.cz`), denně. Ruší dřívější „GTFS neexistuje".
 - Stažen `JDF_merged_GTFS.zip`, vyfiltrována **MHD KV** (agency DPKV 48364282, `route_short_name` 425xxx; linka = číslo−425000) → `data_raw/kv_gtfs/` (23 linek, 157 zast./150 s GPS, časy). Ověřeno.
-- Ověřen prototyp logiky A→B (přímé + 1 přestup) na reálné síti; vyjasněny zastávky Okružní/Krátká (domovské, linky 15/51).
+- Ověřen prototyp logiky A→B (přímé + 1 přestup) na reálné síti; vyjasněny zastávky Okružní/Krátká (hlavní, linky 15/51).
 - Nové/aktualizované docs: `DATA_SOURCES.md`, `DECISIONS.md`, `TASK.md`, `ROADMAP.md`, `handoff.md`. Rizika: licence, neucelená data, varianty linek.
 
 ## 2026-07-17 — v0.1.0 (dokumentace: přechod na metodiku kod-jadro)

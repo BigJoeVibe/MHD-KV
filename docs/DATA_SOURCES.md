@@ -31,7 +31,7 @@ Recept je v `data_raw/` (skripty se spouštěly ad-hoc; při obnově dat zopakov
   stabilní přes obnovy dat**.
 - **10 151 spojů**, **144 775 stop_times**, ~9,7 MB.
 - Platnost `calendar` do **31. 12. 2026** (aktuální). Reálně jedoucí dny řídí `calendar_dates`.
-- Klíčové zastávky sedí: `Karlovy Vary,Okružní` a `…,Krátká` jsou vedle sebe (linky 15, 51) = domovské.
+- Klíčové zastávky sedí: `Karlovy Vary,Okružní` a `…,Krátká` jsou vedle sebe (linky 15, 51).
   Názvy jsou prefixované `Karlovy Vary,` — při zobrazení v UI zkracovat.
 
 ## Obnova dat (když se změní JŘ)

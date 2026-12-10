@@ -77,7 +77,7 @@ Stabilní klíč zastávek, deterministický výstup kvůli gitu, cache topologi
 ## 4. K rozhodnutí (Joe)
 
 1. **Rozsah Fáze 0:** A = celá dle plánu (doporučeno) · B = jen pipeline (0.1–0.6), appku později · C = upravit.
-2. **Výchozí trasy ve veřejném repu** (Krátká/Okružní → Tržnice + tvůj e-mail v commitech): A nechat · **B nahradit neutrálním příkladem** (doporučeno; tvoje trasy zůstávají uložené v prohlížeči) · C poznámky mimo git · D soukromé repo (Pages pak chce GitHub Pro).
+2. **Výchozí trasy ve veřejném repu** (osobní výchozí trasy + e-mail v commitech): A nechat · **B nahradit neutrálním příkladem** (doporučeno; tvoje trasy zůstávají uložené v prohlížeči) · C poznámky mimo git · D soukromé repo (Pages pak chce GitHub Pro).
 3. **Když data na 2027 nepřijdou včas:** **A jen poctivá hláška** (doporučeno) · B zobrazit minulý týden jako „orientační".
 4. **Realizace:** jako dřív, manager napíše `handoff.md`, Claude Code implementuje a pushne. Potřeba připojit složku `MHDKV` (připojené jsou jen prázdné „MHD KV" a „MH KV").
 

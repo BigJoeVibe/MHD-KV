@@ -1,5 +1,7 @@
 # ROADMAP — MHD KV
 
+> ⚠️ **10. 12. 2026:** fáze F1–F6 jsou HISTORICKÉ (starý model). Aktuální plán: `TASK.md` (Fáze 1–2) a `STATUS.md`. Platný zůstává epic **J9** níže.
+
 Plán postupného rozvoje appky. Doporučená varianta: **C** (Hybrid: malé kroky, refaktor až bude bolet).
 
 > Závazné je jen pořadí fází. Odhady jsou orientační (předchozí session) — překontroluj na konkrétní práci.
