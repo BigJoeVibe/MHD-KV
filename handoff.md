@@ -150,11 +150,59 @@ day-level board cache, stop-name dedup in the build.
 ---
 
 ## RESULT (executor fills in)
-- Commits / tags:
-- Tests (run_tests summary, CI run):
-- Lines removed from index.html; behaviour changes:
-- OSM coordinates (old → new, distance):
-- Noreply e-mail configured:
-- Data run after merge:
-- Own decisions / deviations:
-- Suggestions (not implemented):
+**P1-0 … P1-15 done, merged to `main` and live on Pages. Open: tag `v0.4.0` (no data run since the merge yet).**
+
+- **Commits / tags:**
+  - Before the branch: docs commit `7ad6f23` on `main` (pushed); tag `v0.3.0` at `bb3fb91` (pushed).
+  - Branch `feat/phase1-quality`: 19 commits, `e238d96` … `21fab08`; merge commit on `main`: `ba65290`.
+  - `v0.4.0` is **not tagged**. After a green data run: `git tag v0.4.0 ba65290 && git push origin v0.4.0`.
+- **Tests (run_tests summary, CI run):**
+  - `run_tests.js`: 6/6 suites in about 4 s, also after the merge. `verify_network.js` on live data: 19 PASS, 0 FAIL.
+  - CI `test.yml` green on the branch (run 48640483753) and on `main` (run 48640775248).
+  - Forced refresh run locally against the live source: exit 0, guard PASS, 22 lines / 148 stops / 199 patterns /
+    1653 trips / 26 services, 95 KB, no malformed rows, 274 s, peak RSS 200 MB. `data/` restored, not committed.
+  - Browser (headless Chrome, 380 px): all tabs, 0 console errors; P1-1, P1-2, P1-3, P1-4, P1-5 and P1-7 pass.
+  - Live Pages after the merge: files match `main`, all tabs render, 0 console errors.
+- **Lines removed from index.html; behaviour changes:**
+  - Cleanup commit `1789a3f`: 2102 → 1771 lines (333 deleted, 2 added). The Phase 1 features bring it to 1864.
+  - The only visible change from the cleanup is the missing day-type badge (the "Jindy" panel is a few px lower).
+    With that height equalised, Moje trasy, Tabule, Hledat and the route editor are pixel-identical to the previous
+    `main` (same data, fixed time).
+- **OSM coordinates (old → new, distance):** all below 150 m.
+
+  | override | old | new | distance |
+  |---|---|---|---|
+  | kpt.jaroše | 50.225355, 12.839125 | 50.225598, 12.838591 | 47 m |
+  | mattoniho nábřeží | 50.239712, 12.889429 | 50.239267, 12.888979 | 59 m |
+  | nádraží dalovice | 50.255920, 12.885421 | 50.255936, 12.885515 | 7 m |
+  | na pasece | 50.252510, 12.882424 | 50.252537, 12.882426 | 3 m |
+  | globus | 50.217823, 12.806296 | 50.217759, 12.806492 | 16 m |
+  | tesco | 50.226009, 12.823021 | 50.226049, 12.823117 | 8 m |
+  | lázně i | 50.219270, 12.880980 | 50.219527, 12.880935 | 29 m |
+
+- **Noreply e-mail configured:** `256750002+BigJoeVibe@users.noreply.github.com` (this repo only); all Phase 1
+  commits use it.
+- **Data run after merge:** none yet. `gh` is not available, so I did not trigger one. The last run is #142 (green,
+  before this merge). The schedule is 03:00 UTC, but recent scheduled runs started between about 13:00 and 18:00 UTC.
+  A failed run opens the issue „Obnova dat selhala“.
+- **Own decisions / deviations:**
+  - The docs commit also contains `changelog.md` (modified by the manager, missing from the `git add` in this spec).
+  - The noreply e-mail was set before the first Phase 1 commit, not at P1-15.
+  - "Header day-type badge": the header only shows date and time; the badge using `getDayType` sat in the "Jindy"
+    panel, so that one was removed.
+  - `verify_network.js` already imported `isServiceActive` (re-exported by `pipeline_dates.js`); it now imports it
+    from `timetable.js` directly.
+  - P1-3: the error box also shows on Nastavení; retry bypasses the HTTP cache and re-reads the state file.
+  - P1-5a: the real example in the fixture is line 6 (Stadion ZM 00:01 → Tržnice 00:06), not line 51.
+  - P1-5b: the note also shows for a date past the data whose stand-in day is `validUntil`.
+  - P1-6: besides the grep-style check, `scripts/app.test.js` renders the app (inline script of `index.html` in a
+    Node `vm`) with a payload in every stop name.
+  - P1-10: one journey case with exact times runs only on the fixture.
+  - P1-14: the July export does not reach Nádraží Dalovice and Na Pasece and has no node named Tesco; those three
+    come from the live OSM API (Tesco = the platform named "Shopland").
+  - Local server: a small Node server instead of `python -m http.server` (no Python on this PC).
+- **Suggestions (not implemented):**
+  - Previous-day trips count only for the first leg of a transfer; extend to the second leg.
+  - Remove the `tesco` override: no stop in the current data uses it (the build prints a WARN).
+  - `docs/DATA_SOURCES.md` still mentions `DATA.routes` in `index.html`; `accept_drop` is not described in the docs.
+  - Include the remembered Tabule stop in Export / Import.
