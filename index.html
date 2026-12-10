@@ -769,7 +769,7 @@ function toDataDate(date) {
   return `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}`;
 }
 // "YYYYMMDD" -> "d. m. yyyy"
-function formatDataDate(ds) { return `${Number(ds.slice(6, 8))}. ${Number(ds.slice(4, 6))}. ${ds.slice(0, 4)}`; }
+function formatDataDate(ds) { return `${Number(ds.slice(6, 8))}. ${Number(ds.slice(4, 6))}. ${Number(ds.slice(0, 4))}`; }
 
 // Notice above the results; empty string while the selected date is covered.
 // `cov` comes from MHDTimetable.dateCoverage(NET, selected).
@@ -840,9 +840,9 @@ function timeToggleHtml() {
   html += `<div class="custom-time-picker ${useCustomTime ? 'visible' : ''}">`;
   html += `<div class="custom-time-row">`;
   const windowStart = NET ? window.MHDTimetable.dataRange(NET).windowStart : null;
-  const minDate = windowStart ? ` min="${windowStart.slice(0, 4)}-${windowStart.slice(4, 6)}-${windowStart.slice(6, 8)}"` : '';
-  html += `<input type="date" id="customDate" value="${customDate}"${minDate} onchange="onCustomDateChange(this.value)">`;
-  html += `<input type="time" id="customTime" value="${customTime}" onchange="onCustomTimeChange(this.value)">`;
+  const minDate = windowStart ? ` min="${escapeHtml(`${windowStart.slice(0, 4)}-${windowStart.slice(4, 6)}-${windowStart.slice(6, 8)}`)}"` : '';
+  html += `<input type="date" id="customDate" value="${escapeHtml(customDate)}"${minDate} onchange="onCustomDateChange(this.value)">`;
+  html += `<input type="time" id="customTime" value="${escapeHtml(customTime)}" onchange="onCustomTimeChange(this.value)">`;
   html += `</div>`;
   html += `<div class="custom-time-info" id="custom-time-info">${customTimeInfoHtml()}</div>`;
   html += `</div></div>`;
@@ -936,7 +936,7 @@ function renderDepartureCards() {
     html += `<button class="time-toggle-btn ${!reversed ? 'active-now' : ''}" onclick="toggleRouteGroup(${gi})" style="padding:6px 14px">Tam</button>`;
     html += `<button class="time-toggle-btn ${reversed ? 'active-custom' : ''}" onclick="toggleRouteGroup(${gi})" style="padding:6px 14px">Zpět</button>`;
     html += `</div>`;
-    html += `<div style="font-weight:800;font-size:1rem;color:var(--text)">${escapeAttr(group.name)}</div>`;
+    html += `<div style="font-weight:800;font-size:1rem;color:var(--text)">${escapeHtml(group.name)}</div>`;
     html += `</div>`;
 
     if (group.pairs.length === 0) {
@@ -951,7 +951,7 @@ function renderDepartureCards() {
 
       html += `<div class="route-card${vClass}${orient}">`;
       html += `<div class="route-header" style="cursor:default">`;
-      html += `<div class="route-info"><div class="from-to">${escapeAttr(from)} → ${escapeAttr(to)}</div>` +
+      html += `<div class="route-info"><div class="from-to">${escapeHtml(from)} → ${escapeHtml(to)}</div>` +
         (modeNote ? `<div class="travel-time">${modeNote}</div>` : '') + `</div>`;
       html += `</div>`;
       html += `<div class="departures-list">`;
@@ -1030,7 +1030,7 @@ function renderRouteEditor() {
   routeGroups.forEach((group, gi) => {
     html += `<div class="settings-section">`;
     html += `<div class="edit-group-head">`;
-    html += `<input class="edit-input" value="${escapeAttr(group.name)}" maxlength="40" aria-label="Název skupiny" onchange="renameGroup(${gi}, this.value)">`;
+    html += `<input class="edit-input" value="${escapeHtml(group.name)}" maxlength="40" aria-label="Název skupiny" onchange="renameGroup(${gi}, this.value)">`;
     html += `<button class="edit-icon" onclick="moveGroup(${gi}, -1)" ${gi === 0 ? 'disabled' : ''} aria-label="Posunout nahoru">↑</button>`;
     html += `<button class="edit-icon" onclick="moveGroup(${gi}, 1)" ${gi === routeGroups.length - 1 ? 'disabled' : ''} aria-label="Posunout dolů">↓</button>`;
     html += pendingDeleteGroup === gi
@@ -1041,7 +1041,7 @@ function renderRouteEditor() {
     group.pairs.forEach((pair, pi) => {
       html += `<div class="edit-pair">`;
       html += `<div class="edit-pair-row">`;
-      html += `<div class="edit-pair-name">${escapeAttr(pair.from)} → ${escapeAttr(pair.to)}</div>`;
+      html += `<div class="edit-pair-name">${escapeHtml(pair.from)} → ${escapeHtml(pair.to)}</div>`;
       html += `<button class="edit-icon" onclick="movePair(${gi}, ${pi}, -1)" ${pi === 0 ? 'disabled' : ''} aria-label="Posunout nahoru">↑</button>`;
       html += `<button class="edit-icon" onclick="movePair(${gi}, ${pi}, 1)" ${pi === group.pairs.length - 1 ? 'disabled' : ''} aria-label="Posunout dolů">↓</button>`;
       html += `<button class="edit-icon" onclick="deletePair(${gi}, ${pi})" aria-label="Smazat trasu">✕</button>`;
@@ -1140,7 +1140,8 @@ function getStopNames() {
   return stopNamesCache;
 }
 
-function escapeAttr(s) {
+// Every string from the data or from the user goes into innerHTML through this.
+function escapeHtml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
@@ -1160,7 +1161,7 @@ const pickerShowAll = {}; // fieldId -> true while the list is showing every sto
 function stopPickerHtml(fieldId, value, placeholder) {
   const showAll = !!pickerShowAll[fieldId];
   return `<div class="stop-picker">` +
-    `<input type="text" id="picker-${fieldId}" class="stop-picker-input" value="${escapeAttr(value)}" ` +
+    `<input type="text" id="picker-${fieldId}" class="stop-picker-input" value="${escapeHtml(value)}" ` +
     `placeholder="${placeholder}" autocomplete="off" ` +
     `oninput="onPickerInput('${fieldId}', this.value)" ` +
     `onfocus="onPickerFocus('${fieldId}')" onblur="onPickerBlur('${fieldId}')" ` +
@@ -1254,7 +1255,7 @@ function renderPickerItems(fieldId, names) {
   if (!list) return;
   if (names.length === 0) { list.innerHTML = ''; list.classList.remove('open'); return; }
   list.innerHTML = names.map(n =>
-    `<div class="stop-picker-item" data-name="${escapeAttr(n)}" onmousedown="event.preventDefault()" onclick="selectPickerStop('${fieldId}', this.dataset.name)">${n}</div>`
+    `<div class="stop-picker-item" data-name="${escapeHtml(n)}" onmousedown="event.preventDefault()" onclick="selectPickerStop('${fieldId}', this.dataset.name)">${escapeHtml(n)}</div>`
   ).join('');
   list.classList.add('open');
 }
@@ -1349,7 +1350,7 @@ function renderBoardRows() {
       html += `<div class="departure-row${isNext ? ' next' + vClass : ''}">`;
       html += `<div class="dep-time">${fmtJourneyTime(row.depMin)}</div>`;
       html += lineBadgeHtml(row.line, 'margin-left:10px;min-width:38px;height:38px;font-size:0.9rem;border-radius:8px');
-      html += `<div style="flex:1;min-width:0;margin-left:10px;font-size:0.85rem;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">→ ${stopDisplayName(row.headsign)}</div>`;
+      html += `<div style="flex:1;min-width:0;margin-left:10px;font-size:0.85rem;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">→ ${escapeHtml(stopDisplayName(row.headsign))}</div>`;
       html += `<div class="dep-countdown ${countdownClass(diff)}">${formatCountdown(diff)}</div>`;
       html += `</div>`;
     });
@@ -1473,9 +1474,10 @@ function lineBadgeHtml(line, sizeStyle) {
   const bs = lineBadgeStyle(line);
   const style = sizeStyle + (bs ? `;background:${bs.bg}` : '');
   const spanStyle = bs ? ` style="color:${bs.fg}"` : '';
+  const label = escapeHtml(line);
   return `<a class="line-badge" href="${dpkvLineUrl(line)}" target="_blank" rel="noopener" ` +
-    `aria-label="Linka ${line} na dpkv.cz" title="Linka ${line} — jízdní řád na dpkv.cz" style="${style}">` +
-    `<span${spanStyle}>${line}</span></a>`;
+    `aria-label="Linka ${label} na dpkv.cz" title="Linka ${label} — jízdní řád na dpkv.cz" style="${style}">` +
+    `<span${spanStyle}>${label}</span></a>`;
 }
 
 function fmtJourneyTime(totalMin) {
@@ -1559,7 +1561,7 @@ function transferInfoLine(it) {
   const viaIds = it.viaStops || [it.transferStop];
   const transferName = viaIds.map(id => {
     const s = NET.stops[id];
-    return s ? stopDisplayName(s.n) : '';
+    return s ? escapeHtml(stopDisplayName(s.n)) : '';
   }).join(' / ');
   if (it.throughService) {
     return `Přestup: ${transferName} · bus navazuje okamžitě`;
