@@ -1003,7 +1003,9 @@ function renderDepartureCards() {
       const from = reversed ? pair.to : pair.from;
       const to = reversed ? pair.from : pair.to;
       const mode = effectiveTransferMode(pair);
-      const rows = getBoardRows(mode, from, to, cov.date, nowMin);
+      // A saved stop can disappear from the timetable (renamed, cancelled): say which one.
+      const unknown = [from, to].find((name) => !window.MHDRouting.resolveStopId(NET, name));
+      const rows = unknown ? [] : getBoardRows(mode, from, to, cov.date, nowMin);
       const modeNote = mode === 'direct' ? 'jen přímé spoje' : mode === 'all' ? 'všechny přestupy' : '';
 
       html += `<div class="route-card${vClass}${orient}">`;
@@ -1012,7 +1014,9 @@ function renderDepartureCards() {
         (modeNote ? `<div class="travel-time">${modeNote}</div>` : '') + `</div>`;
       html += `</div>`;
       html += `<div class="departures-list">`;
-      if (rows.length === 0) {
+      if (unknown) {
+        html += `<div class="no-more">Zastávku „${escapeHtml(unknown)}“ v aktuálním jízdním řádu nenacházím – uprav trasu.</div>`;
+      } else if (rows.length === 0) {
         html += `<div class="no-more">Dnes už nic nejede.</div>`;
       } else {
         rows.forEach((row, i) => {
