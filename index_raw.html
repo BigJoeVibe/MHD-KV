@@ -965,11 +965,11 @@ fetch('data/network.json')
   .then(net => {
     NET = net;
     netStatus = 'ready';
-    if (currentTab === 'search' || currentTab === 'departures' || currentTab === 'settings') render();
+    if (['departures', 'board', 'search', 'settings'].includes(currentTab)) render();
   })
   .catch(() => {
     netStatus = 'error';
-    if (currentTab === 'search' || currentTab === 'departures') render();
+    if (['departures', 'board', 'search', 'settings'].includes(currentTab)) render();
   });
 
 // ============================================================
