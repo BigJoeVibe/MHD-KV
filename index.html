@@ -728,8 +728,21 @@ function saveRoutes() { storageSet(STORAGE_KEY_ROUTES, routeGroups); boardCache.
 let routeGroupReversed = {}; // groupIndex -> bool (Tam/Zpět)
 const boardCache = new Map(); // "mode|from|to|date|nowMin" -> planBoard() rows, viz 2c; cleared on any settings/routes change
 
-// J7-P2: "Tabule" — vybrana zastavka, jen pro session (localStorage az s cloud ukladanim).
-let boardStop = 'Tržnice';
+// J7-P2: "Tabule" — vybrana zastavka, pamatuje se v tomhle prohlizeci (P1-7).
+const STORAGE_KEY_BOARD = 'mhdkv.board.v1';
+const DEFAULT_BOARD_STOP = 'Tržnice';
+function storedBoardStop() {
+  const name = storageGet(STORAGE_KEY_BOARD);
+  return typeof name === 'string' && name.trim() ? name.trim() : DEFAULT_BOARD_STOP;
+}
+let boardStop = storedBoardStop();
+
+// Called when a stop is picked or typed in full: remember it by name, then refresh.
+function onBoardStopCommit() {
+  const id = window.MHDRouting.resolveStopId(NET, boardStop.trim());
+  if (id) storageSet(STORAGE_KEY_BOARD, stopDisplayName(NET.stops[id].n));
+  renderBoardRows();
+}
 
 // data_source_state.json says when the daily refresh last succeeded. Optional: if it cannot
 // be read there is simply no banner.
@@ -769,6 +782,8 @@ function loadNetwork(options) {
     .then(net => {
       NET = net;
       netStatus = 'ready';
+      // A remembered stop that is gone from the timetable falls back silently.
+      if (!window.MHDRouting.resolveStopId(NET, boardStop)) boardStop = DEFAULT_BOARD_STOP;
       render();
     })
     .catch(() => {
@@ -1214,7 +1229,7 @@ function escapeHtml(s) {
 const PICKER_FIELDS = {
   searchFrom: { get: () => searchFrom, set: (v) => { searchFrom = v; }, onCommit: () => {} },
   searchTo:   { get: () => searchTo,   set: (v) => { searchTo = v; },   onCommit: () => {} },
-  board:      { get: () => boardStop,  set: (v) => { boardStop = v; },  onCommit: () => renderBoardRows() }
+  board:      { get: () => boardStop,  set: (v) => { boardStop = v; },  onCommit: () => onBoardStopCommit() }
 };
 
 const pickerBlurTimers = {}; // fieldId -> timer, so a tap on a suggestion survives blur
