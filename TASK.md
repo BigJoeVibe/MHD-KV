@@ -8,6 +8,8 @@ Detail v `docs/ROADMAP.md`, datová základna v `docs/DATA_SOURCES.md`.
 - **Proč:** noční aktualizace dat padá od 29. 11. (paměť, exit 134), data končí 31. 12. 2026, appka je pomalá (~5 s) kvůli historii od 2020 a změně schématu zdroje (1 služba = 1 spoj). Diagnóza a plán: `docs/NAVRH_OPRAV_2026-12-10.md`.
 - **Rozhodnutí Joe 10. 12.:** 1A = celá Fáze 0 (pipeline + noční spoje + hláška/orientační režim + Tabule + memo); 2B = výchozí trasy neutrální příklad (Horní/Dolní nádraží → Tržnice, tabule Tržnice); 3A+B = pro data za koncem JŘ poctivá hláška **i** orientační výsledky z posledního stejného dne v týdnu; data max. **7 dní zpět**.
 - **Před nasazením (Joe):** na mobilu i PC Nastavení → Export tras (záloha). Kdo nikdy trasy neupravoval, uvidí po nasazení nový výchozí příklad — vlastní trasy pak přidat znovu nebo Import.
+- **Review 10. 12.:** Fáze 0 schválena bez blokerů; před sloučením doplnit P0-11 (Issue „Jízdní řád končí…“ 7 dní předem + chyba při propadlých datech) a P0-12 (text „ze dne … (čtvrtek)“). Konec roku: varianta 1 (čekat), hlídá to P0-11.
+- **📌 Odloženo do Fáze 1 (z review 10. 12.):** vstup `accept_drop` pro legitimní velký úbytek spojů; drobnosti parseru (osamělá uvozovka, počty vadných řádků do souhrnu, hlavička stop_times, sjednotit „dnes“, `direction_id` volitelně, obnova při nečitelném prev); 31. 12. večer prázdné ráno bez hlášky; po půlnoci chybí spoje předchozího dne přes půlnoc; verze v README.
 - **Pak:** Fáze 1 „Kvalita a úklid“ (banner zastaralých dat, testy s fixture, úklid F1, dokumentace, atribuce) a Fáze 2 „Funkce“ (PWA offline, GPS nejbližší zastávka). Detail v návrhu.
 
 ## TEĎ (aktivní směr — od 19. 7. 2026): jádro A→B
