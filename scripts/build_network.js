@@ -1,16 +1,20 @@
 // build_network.js — GTFS (MHD KV subset) → kompaktní data/network.json pro appku.
 //
 // Vstup:  data_raw/kv_gtfs/*.txt  (filtr MHD KV z JrUtil GTFS, viz docs/DATA_SOURCES.md)
-// Výstup: data/network.json       (~600 KB, ~62 KB gzip)
+// Výstup: data/network.json       (~100–300 KB; víc znamená, že protekla historie)
 //
-// Spuštění z kořene repa:   node scripts/build_network.js
+// Spuštění z kořene repa:   node scripts/build_network.js [--window-start=YYYYMMDD]
 // (data_raw/ NEjde do repa — je v .gitignore; skript se pouští při obnově dat, viz J8.)
+// Optional args (passed by update_data.js): --window-start, --source-url, --last-modified,
+// --zip-bytes. Without --window-start the window starts 7 days before today (Prague).
 //
-// Model:
+// Model (meta.schema 2):
+//   meta      { schema, generated, windowStart, validUntil, source:{url,lastModified,zipBytes}, sourceNote, lines }
 //   stops     { S0: {n,lat,lon}, ... }              zastávky (n = jméno bez prefixu "Karlovy Vary,")
 //   patterns  { P0: {line,dir,headsign,stops[],off[]} }  linka×směr×varianta trasy; off = min. offsety od startu
 //   trips     { P0: [[start,svc] | [start,svc,offs]] }   spoje: čas startu + service; offs jen když se liší od šablony
-//   services  { svc: {d:[po..ne]|null, s,e, add[], rem[]} }  kalendář + výjimky (výluky/svátky/prázdniny)
+//   services  { C0: {d:[po..ne], s,e, add[], rem[]} }    kalendář + výjimky; one entry per distinct set of
+//                                                        active dates in [windowStart, validUntil]
 //
 // POZOR na omezení dat (viz docs/DATA_SOURCES.md):
 //   - "zastávka na znamení" (pickup/drop_off_type) GTFS nese nespolehlivě (v KV jen linka 8) → NEspoléhat.
@@ -18,8 +22,20 @@
 
 const fs = require('fs');
 const path = require('path');
+const { addDays, isServiceActive, defaultWindowStart, weekdayIndex, dateRange, lastActiveDate } = require('./pipeline_dates.js');
 const SRC = 'data_raw/kv_gtfs';
 const OUT = 'data/network.json';
+const DEFAULT_SOURCE_URL = 'https://data.jr.ggu.cz/results/latest/JDF_merged_GTFS.zip';
+
+const argValue = (name) => {
+  const found = process.argv.find(a => a.startsWith(`--${name}=`));
+  return found ? found.slice(name.length + 3) : null;
+};
+const WINDOW_START = argValue('window-start') || defaultWindowStart();
+if (!/^\d{8}$/.test(WINDOW_START)) {
+  console.error(`CHYBA: window-start "${WINDOW_START}" is not YYYYMMDD`);
+  process.exit(1);
+}
 
 function parseCSV(txt) {
   const rows = []; let i = 0, f = '', row = [], q = false;
@@ -75,6 +91,87 @@ const COORD_OVERRIDES = {
 };
 const overrideUsed = new Set();
 
+// služby: týdenní kalendář + výjimky (add = jede navíc, rem = nejede)
+const rawServices = {};
+for (const c of cal) {
+  rawServices[c.service_id] = {
+    d: [c.monday, c.tuesday, c.wednesday, c.thursday, c.friday, c.saturday, c.sunday].map(Number),
+    s: c.start_date, e: c.end_date, add: [], rem: [],
+  };
+}
+for (const cd of calDates) {
+  const sv = rawServices[cd.service_id] || (rawServices[cd.service_id] = { d: null, s: null, e: null, add: [], rem: [] });
+  if (cd.exception_type === '1') sv.add.push(cd.date); else sv.rem.push(cd.date);
+}
+
+// Date window: only trips that still run on some date >= WINDOW_START. Applied here again
+// (update_data.js already filters) so that a manual build can never leak history.
+const lastDateByService = new Map();
+const lastDateOf = (serviceId) => {
+  if (!lastDateByService.has(serviceId)) {
+    const sv = rawServices[serviceId];
+    lastDateByService.set(serviceId, sv ? lastActiveDate(sv, WINDOW_START) : null);
+  }
+  return lastDateByService.get(serviceId);
+};
+const windowTrips = trips.filter(t => stByTrip[t.trip_id] && lastDateOf(t.service_id) !== null);
+if (windowTrips.length === 0) {
+  console.error(`CHYBA: no trip runs on or after ${WINDOW_START}`);
+  process.exit(1);
+}
+let validUntil = WINDOW_START;
+for (const t of windowTrips) if (lastDateOf(t.service_id) > validUntil) validUntil = lastDateOf(t.service_id);
+
+// Canonical services: one entry per distinct set of active dates in the window, re-encoded
+// in the same {d,s,e,add,rem} shape (weekday = on when it runs on most of those days).
+const windowDates = dateRange(WINDOW_START, validUntil);
+
+function encodeService(activeDates) {
+  const on = new Set(activeDates);
+  const span = dateRange(activeDates[0], activeDates[activeDates.length - 1]);
+  const total = [0, 0, 0, 0, 0, 0, 0], runs = [0, 0, 0, 0, 0, 0, 0];
+  for (const d of span) { total[weekdayIndex(d)]++; if (on.has(d)) runs[weekdayIndex(d)]++; }
+  const mask = total.map((n, w) => (runs[w] * 2 > n ? 1 : 0));
+  return {
+    d: mask,
+    s: span[0],
+    e: span[span.length - 1],
+    add: span.filter(d => on.has(d) && !mask[weekdayIndex(d)]),
+    rem: span.filter(d => !on.has(d) && mask[weekdayIndex(d)]),
+  };
+}
+
+const services = {};
+const canonicalOf = {};            // original service_id -> C#
+const canonicalByDates = new Map(); // active dates -> C#
+for (const t of windowTrips) {
+  if (t.service_id in canonicalOf) continue;
+  const active = windowDates.filter(d => isServiceActive(rawServices[t.service_id], d));
+  const key = active.join(',');
+  let id = canonicalByDates.get(key);
+  if (!id) {
+    id = 'C' + canonicalByDates.size;
+    canonicalByDates.set(key, id);
+    services[id] = encodeService(active);
+  }
+  canonicalOf[t.service_id] = id;
+}
+
+// Self-check: the app must get the same answer from the canonical service as from the
+// original one on every date of the window.
+{
+  let differences = 0;
+  for (const original in canonicalOf) {
+    for (const d of windowDates) {
+      if (isServiceActive(rawServices[original], d) !== isServiceActive(services[canonicalOf[original]], d)) differences++;
+    }
+  }
+  if (differences > 0) {
+    console.error(`CHYBA: canonical services differ from the originals in ${differences} service/date pairs`);
+    process.exit(1);
+  }
+}
+
 // remap stop_id na krátké S0,S1,... (úspora bytů)
 const stopIdx = {}, stops = {}; let sc = 0;
 const sid = gid => { if (!(gid in stopIdx)) stopIdx[gid] = 'S' + (sc++); return stopIdx[gid]; };
@@ -82,8 +179,9 @@ const stopMeta = Object.fromEntries(stopsRaw.map(s => [s.stop_id, s]));
 
 const patterns = {}, patKey = {}, tripsByPat = {}; let pc = 0, tripCount = 0, devCount = 0;
 
-for (const t of trips) {
-  const rows = stByTrip[t.trip_id]; if (!rows || !rows.length) continue;
+// Patterns, stops and lines come only from trips inside the window.
+for (const t of windowTrips) {
+  const rows = stByTrip[t.trip_id];
   const line = lineOf[t.route_id];
   const seqStops = rows.map(r => sid(r.stop_id));
   const times = rows.map(r => toMin(r.departure_time || r.arrival_time));
@@ -99,8 +197,8 @@ for (const t of trips) {
   tripCount++;
   const base = patterns[pid].off;
   const same = offs.length === base.length && offs.every((v, k) => v === base[k]);
-  if (same) tripsByPat[pid].push([start, t.service_id]);
-  else { devCount++; tripsByPat[pid].push([start, t.service_id, offs]); } // odchylné mezičasy (špička×sedlo)
+  if (same) tripsByPat[pid].push([start, canonicalOf[t.service_id]]);
+  else { devCount++; tripsByPat[pid].push([start, canonicalOf[t.service_id], offs]); } // odchylné mezičasy (špička×sedlo)
   for (const gid of rows.map(r => r.stop_id)) {
     const k = stopIdx[gid];
     if (!(k in stops)) {
@@ -120,19 +218,6 @@ for (const t of trips) {
   }
 }
 
-// služby: týdenní kalendář + výjimky (add = jede navíc, rem = nejede)
-const services = {};
-for (const c of cal) {
-  services[c.service_id] = {
-    d: [c.monday, c.tuesday, c.wednesday, c.thursday, c.friday, c.saturday, c.sunday].map(Number),
-    s: c.start_date, e: c.end_date, add: [], rem: [],
-  };
-}
-for (const cd of calDates) {
-  const sv = services[cd.service_id] || (services[cd.service_id] = { d: null, s: null, e: null, add: [], rem: [] });
-  if (cd.exception_type === '1') sv.add.push(cd.date); else sv.rem.push(cd.date);
-}
-
 for (const nameKey of Object.keys(COORD_OVERRIDES)) {
   if (!overrideUsed.has(nameKey)) {
     console.warn(`WARN: COORD_OVERRIDES["${nameKey}"] se nepoužil (zastávka s tímto názvem se v datech nevyskytla, nebo už má vlastní GPS) — zkontroluj, jestli se přejmenovala/zmizela.`);
@@ -141,8 +226,16 @@ for (const nameKey of Object.keys(COORD_OVERRIDES)) {
 
 const net = {
   meta: {
-    generated: new Date().toISOString().slice(0, 10),
-    source: 'CIS JR / JrUtil GTFS, filtr MHD KV (agency 48364282, route 425xxx)',
+    schema: 2,
+    generated: new Date().toISOString(),
+    windowStart: WINDOW_START,
+    validUntil,
+    source: {
+      url: argValue('source-url') || DEFAULT_SOURCE_URL,
+      lastModified: argValue('last-modified'),
+      zipBytes: argValue('zip-bytes') ? Number(argValue('zip-bytes')) : null,
+    },
+    sourceNote: 'CIS JR / JrUtil GTFS, filtr MHD KV (agency 48364282, route 425xxx)',
     lines: [...new Set(Object.values(patterns).map(p => p.line))].sort((a, b) => a - b),
   },
   stops, patterns, trips: tripsByPat, services,
@@ -157,3 +250,5 @@ console.log('  zastávek:', Object.keys(stops).length, '| patternů:', Object.ke
   '| spojů:', tripCount, '| service_id:', Object.keys(services).length);
 console.log('  spojů s odchylnými mezičasy:', devCount, '(' + (100 * devCount / tripCount).toFixed(1) + '%)');
 console.log('  velikost:', kb.toFixed(0), 'KB (nekomprimovaně)');
+console.log('  window:', WINDOW_START, '-', validUntil, '| lines:', net.meta.lines.length,
+  '| build peak RSS:', Math.round(process.resourceUsage().maxRSS / 1024), 'MB');
