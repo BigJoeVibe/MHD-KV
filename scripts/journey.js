@@ -9,7 +9,7 @@
 const routing = (typeof require !== "undefined" && typeof module !== "undefined") ? require("./routing.js") : window.MHDRouting;
 const timetable = (typeof require !== "undefined" && typeof module !== "undefined") ? require("./timetable.js") : window.MHDTimetable;
 const { search, resolveStopId } = routing;
-const { activeServicesOn, addDays } = timetable;
+const { activeServicesOn, addDays, previousDayServices } = timetable;
 
 const DAY_MIN = 1440;
 
@@ -38,21 +38,15 @@ function directItineraries(net, leg, dateStr, nowMin, maxDep) {
   // leg.fromIdx/leg.toIdx prijdou primo z routing.js (search()) — presna pozice
   // v ramci patternu, i pro smyckove patterny se 2 vyskyty stejne zastavky.
   const [idxFrom, idxTo] = [leg.fromIdx, leg.toIdx];
+  const activeYesterday = previousDayServices(net, dateStr, nowMin);
   const out = [];
 
-  for (const trip of trips) {
-    const [depRaw, arrRaw] = tripTimes(net, leg.patternId, trip, idxFrom, idxTo);
-    const shift = nightShift(nowMin, depRaw);
-    if (!(shift ? activeTomorrow : activeToday).has(trip[1])) continue;
-    const depMin = depRaw + shift;
-    if (depMin < nowMin) continue;
+  function add(depMin, arrMin) {
+    if (depMin < nowMin) return;
     // Perf (J7-P1 STEP 1a): usek okna se ridi az z planJourney (zebrik sirsich
     // oken) — nema smysl stavet itinerare, ktere zaruceni spadnou mimo aktualni
     // pokus. maxDep == null (posledni prazdny stupen zebriku) = bez omezeni.
-    if (maxDep != null && depMin > maxDep) continue;
-    // Same shift as the departure, so a 06:55 -> 07:05 ride keeps arrMin > depMin.
-    const arrMin = arrRaw + shift;
-
+    if (maxDep != null && depMin > maxDep) return;
     out.push({
       transfers: 0,
       depMin,
@@ -62,6 +56,15 @@ function directItineraries(net, leg, dateStr, nowMin, maxDep) {
         { line: leg.line, headsign: leg.headsign, patternId: leg.patternId, from: leg.from, to: leg.to, depMin, arrMin, hops: leg.hops },
       ],
     });
+  }
+
+  for (const trip of trips) {
+    const [depRaw, arrRaw] = tripTimes(net, leg.patternId, trip, idxFrom, idxTo);
+    // Yesterday's trip still running after midnight: one day earlier on the same axis.
+    if (activeYesterday && depRaw >= DAY_MIN && activeYesterday.has(trip[1])) add(depRaw - DAY_MIN, arrRaw - DAY_MIN);
+    // Same shift for departure and arrival, so a 06:55 -> 07:05 ride keeps arrMin > depMin.
+    const shift = nightShift(nowMin, depRaw);
+    if ((shift ? activeTomorrow : activeToday).has(trip[1])) add(depRaw + shift, arrRaw + shift);
   }
   return out;
 }
@@ -81,22 +84,8 @@ function transferItineraries(net, variant, dateStr, nowMin, minTransfer, maxDep)
     return dayCache[k] || (dayCache[k] = activeServicesOn(net, k === 0 ? dateStr : addDays(dateStr, k)));
   }
 
-  for (const trip1 of trips1) {
-    const [dep1Raw, arr1Raw] = tripTimes(net, leg1.patternId, trip1, idxFrom1, idxT1);
-
-    // Monotonni osa (FIX-A): dep1 = prvni odjezd >= nowMin (posun o cele dny,
-    // dokud neplati). arr1 dopocitan z rozdilu offsetu, takze arr1 >= dep1 vzdy
-    // z konstrukce (offy podel patternu jsou neklesajici).
-    let dep1 = dep1Raw;
-    let days1 = 0;
-    while (dep1 < nowMin) { dep1 += DAY_MIN; days1++; }
-    // Perf (J7-P1 STEP 1a): kdyz uz leg1 odjizdi po hranici okna, cely vnitrni
-    // trip2 cyklus (nejdrazsi cast — az O(trips2) na kazdy trip1) je zbytecny,
-    // vysledek by stejne spadl mimo aktualni pokus zebriku.
-    if (maxDep != null && dep1 > maxDep) continue;
-    if (!activeAfter(days1).has(trip1[1])) continue;
-    const arr1 = dep1 + (arr1Raw - dep1Raw);
-
+  // Leg 2 for a leg 1 leaving at dep1 and arriving at arr1 (both on today's minute axis).
+  function connect(dep1, arr1) {
     let best = null;
 
     for (const trip2 of trips2) {
@@ -118,7 +107,7 @@ function transferItineraries(net, variant, dateStr, nowMin, minTransfer, maxDep)
         best = { dep2, arr2 };
       }
     }
-    if (!best) continue;
+    if (!best) return;
 
     // throughService (J4-sort-2, label only): transfer stop is literally the
     // last stop of leg1's pattern AND the first stop of leg2's pattern — bus
@@ -146,6 +135,28 @@ function transferItineraries(net, variant, dateStr, nowMin, minTransfer, maxDep)
       walkMin: 0,
       throughService,
     });
+  }
+
+  const activeYesterday = previousDayServices(net, dateStr, nowMin);
+  for (const trip1 of trips1) {
+    const [dep1Raw, arr1Raw] = tripTimes(net, leg1.patternId, trip1, idxFrom1, idxT1);
+    const ride = arr1Raw - dep1Raw; // >= 0: offsets along a pattern never decrease
+
+    // Monotonni osa (FIX-A): dep1 = prvni odjezd >= nowMin (posun o cele dny,
+    // dokud neplati). arr1 dopocitan z rozdilu offsetu, takze arr1 >= dep1 vzdy.
+    let dep1 = dep1Raw;
+    let days1 = 0;
+    while (dep1 < nowMin) { dep1 += DAY_MIN; days1++; }
+    // Perf (J7-P1 STEP 1a): kdyz uz leg1 odjizdi po hranici okna, cely vnitrni
+    // trip2 cyklus (nejdrazsi cast — az O(trips2) na kazdy trip1) je zbytecny,
+    // vysledek by stejne spadl mimo aktualni pokus zebriku.
+    if ((maxDep == null || dep1 <= maxDep) && activeAfter(days1).has(trip1[1])) connect(dep1, dep1 + ride);
+
+    // Yesterday's trip still running after midnight.
+    const late = dep1Raw - DAY_MIN;
+    if (activeYesterday && late >= 0 && late >= nowMin && (maxDep == null || late <= maxDep) && activeYesterday.has(trip1[1])) {
+      connect(late, late + ride);
+    }
   }
   return out;
 }

@@ -9,6 +9,7 @@
 // Every file of the national feed is STREAMED line by line, so memory depends on the size
 // of the KV subset, not on the size of the source.
 // --force (or env FORCE=1/true) skips the pre-check (workflow_dispatch, tests).
+// Env ACCEPT_DROP=1 (manual run only) lets a checked drop in trips through the guard.
 // Env TODAY / WINDOW_START override the dates (tests).
 
 const fs = require("fs");
@@ -52,6 +53,7 @@ function log(...args) {
 // --- CSV -------------------------------------------------------------------
 
 // One CSV record -> fields. Fast path for the feed's usual form "a","b","c".
+// `fields.open` is set when the line ends inside a quoted field.
 function parseCsvLine(line) {
   if (line.length > 1 && line[0] === '"' && line[line.length - 1] === '"') {
     const parts = line.slice(1, -1).split('","');
@@ -73,14 +75,8 @@ function parseCsvLine(line) {
     f += c;
   }
   out.push(f);
+  if (q) out.open = true;
   return out;
-}
-
-// True when the record ends inside a quoted field (the value continues on the next line).
-function hasOpenQuote(line) {
-  let count = 0;
-  for (let i = line.indexOf('"'); i !== -1; i = line.indexOf('"', i + 1)) count++;
-  return count % 2 === 1;
 }
 
 // A substring cut from a stream chunk may keep the whole chunk alive — copy what we keep.
@@ -107,27 +103,74 @@ function extractorArgs(extractor, zipPath, member) {
   return extractor === "unzip" ? ["-p", zipPath, member] : ["-xOf", zipPath, member];
 }
 
-// Streams one member of the ZIP. onRow(fields, col, line) — col maps column name -> index.
-// Rows whose field count differs from the header are skipped and counted.
+const MAX_RECORD_CHARS = 10000; // a quoted value longer than this is a stray quote, not a value
+
+// Streams one member of the ZIP. onRow(fields, col, line, head) — col maps column name -> index.
+// Malformed rows (wrong number of fields, or a quote that does not close) are skipped, counted
+// and passed to onMalformed(line); reading resumes at the next physical line.
 // Resolves with { head, total, skipped }.
-function streamCSV(extractor, zipPath, member, onRow, required = []) {
+function streamCSV(extractor, zipPath, member, onRow, required = [], onMalformed = () => {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(extractor, extractorArgs(extractor, zipPath, member), { stdio: ["ignore", "pipe", "pipe"] });
     const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
-    let head = null, col = null, pending = null;
+    let head = null, col = null;
+    let pending = []; // physical lines of a record whose quoted value is still open
     let total = 0, skipped = 0, failure = null;
     let linesDone = false, exitCode;
     let stderr = "";
 
+    // The record that starts at pending[0] is broken: count that one line and give back the
+    // lines after it, so that each of them can start a record of its own.
+    const dropFirst = () => {
+      total++;
+      skipped++;
+      onMalformed(pending[0]);
+      return pending.splice(0).slice(1);
+    };
+
+    const take = (physical) => {
+      if (pending.length === 0) {
+        if (!physical) return;
+        const fields = parseCsvLine(physical); // the normal case: one line, one record
+        if (!fields.open && fields.length === head.length) {
+          total++;
+          onRow(fields, col, physical, head);
+          return;
+        }
+      }
+      const queue = [physical];
+      while (queue.length > 0) {
+        const next = queue.shift();
+        if (pending.length === 0 && !next) continue;
+        pending.push(next);
+        const line = pending.join("\n");
+        const fields = parseCsvLine(line);
+        if (!fields.open && fields.length === head.length) {
+          pending = [];
+          total++;
+          onRow(fields, col, line, head);
+        } else if (!fields.open || line.length > MAX_RECORD_CHARS) {
+          queue.unshift(...dropFirst());
+        } // else: wait for the closing quote
+      }
+    };
+
+    // A record still open at the end of the file can only be a stray quote.
+    const flush = () => {
+      while (pending.length > 0) dropFirst().forEach(take);
+    };
+
     const finish = () => {
       if (!linesDone || exitCode === undefined) return;
+      if (!failure) {
+        try { flush(); } catch (e) { failure = e; }
+      }
       if (failure) return reject(failure);
       // unzip exits 1 for warnings only; anything else means the member was not read whole.
       const exitOk = exitCode === 0 || (extractor === "unzip" && exitCode === 1);
       if (!exitOk || head === null) {
         return reject(new Error(`Extrakce '${member}' selhala (exit ${exitCode}). stderr: ${stderr}`));
       }
-      if (pending !== null) skipped++;
       if (skipped > 0) log(`CSV: ${member} — skipped ${skipped} malformed row(s)`);
       resolve({ head, total, skipped });
     };
@@ -147,18 +190,7 @@ function streamCSV(extractor, zipPath, member, onRow, required = []) {
           if (missing.length) throw new Error(`${member}: chybi sloupec ${missing.join(", ")}`);
           return;
         }
-        let line = raw;
-        if (pending !== null) { line = pending + "\n" + raw; pending = null; }
-        else if (!line) return;
-        const fields = parseCsvLine(line);
-        if (fields.length !== head.length) {
-          if (hasOpenQuote(line) && line.length < 100000) { pending = line; return; }
-          total++;
-          skipped++;
-          return;
-        }
-        total++;
-        onRow(fields, col, line);
+        take(raw);
       } catch (e) {
         failure = e;
         child.kill();
@@ -172,7 +204,12 @@ function streamCSV(extractor, zipPath, member, onRow, required = []) {
 // National feed -> KV subset with services that still run on or after windowStart.
 // Order matters: agency, routes, trips, calendar, calendar_dates, services, stop_times, stops.
 async function filterFeed(extractor, zipPath, windowStart, kvDir, tmpDir) {
-  const stream = (member, required, onRow) => streamCSV(extractor, zipPath, member, onRow, required);
+  const malformed = {}; // file -> number of skipped rows
+  const stream = async (member, required, onRow, onMalformed) => {
+    const info = await streamCSV(extractor, zipPath, member, onRow, required, onMalformed);
+    if (info.skipped > 0) malformed[member] = info.skipped;
+    return info;
+  };
 
   const agencyIds = new Set();
   await stream("agency.txt", ["agency_id"], (f, col) => {
@@ -194,7 +231,7 @@ async function filterFeed(extractor, zipPath, windowStart, kvDir, tmpDir) {
 
   const allTrips = [];
   const serviceIds = new Set();
-  const tripsInfo = await stream("trips.txt", ["route_id", "service_id", "trip_id", "trip_headsign", "direction_id"], (f, col) => {
+  const tripsInfo = await stream("trips.txt", ["route_id", "service_id", "trip_id", "trip_headsign"], (f, col) => {
     if (!routeIds.has(f[col.route_id])) return;
     const row = f.map(own);
     allTrips.push(row);
@@ -249,14 +286,20 @@ async function filterFeed(extractor, zipPath, windowStart, kvDir, tmpDir) {
   const out = fs.createWriteStream(stopTimesTmp);
   const stopIds = new Set();
   let kept = 0;
-  const stopTimesInfo = await stream("stop_times.txt", ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"], (f, col, line) => {
+  let kvDropped = 0; // malformed rows that belong to a KV trip
+  const stopTimesInfo = await stream("stop_times.txt", ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"], (f, col, line, head) => {
     if (!tripIds.has(f[col.trip_id])) return;
-    if (kept === 0) out.write(Object.keys(col).join(",") + "\n"); // header, in source column order
+    if (kept === 0) out.write(toCSV(head, [])); // header, in source column order
     kept++;
     stopIds.add(own(f[col.stop_id]));
     out.write(Buffer.from(line + "\n")); // Buffer = a copy, does not pin the source chunk
+  }, (bad) => {
+    if (bad.split(/[",]+/).some((token) => tripIds.has(token))) kvDropped++;
   });
   await new Promise((resolve, reject) => { out.on("error", reject); out.end(resolve); });
+  if (kvDropped > 0) {
+    throw new Error(`stop_times.txt: ${kvDropped} radek(u) MHD KV je poskozenych (malformed) — ${malformedReport(malformed)}`);
+  }
   log(`FILTR: stop_times — precteno ${stopTimesInfo.total} radku, ponecheno ${kept}, zastavek pouzitych ${stopIds.size}`);
   if (kept === 0) throw new Error("Stream filtr stop_times.txt neponechal zadny radek.");
 
@@ -285,11 +328,13 @@ async function filterFeed(extractor, zipPath, windowStart, kvDir, tmpDir) {
   fs.copyFileSync(stopTimesTmp, path.join(kvDir, "stop_times.txt"));
   log(`OK, ${path.relative(ROOT, kvDir)} prepsano.`);
 
-  return {
-    trips: trips.length,
-    allTrips: allTrips.length,
-    skipped: [routesInfo, tripsInfo, calendarInfo, exceptionsInfo, stopTimesInfo, stopsInfo].reduce((n, i) => n + i.skipped, 0),
-  };
+  return { trips: trips.length, allTrips: allTrips.length, malformed };
+}
+
+// Summary line with the malformed rows per file of the source feed.
+function malformedReport(malformed) {
+  const list = Object.entries(malformed).map(([file, n]) => `${file}: ${n}`);
+  return `malformed CSV rows skipped: ${list.length ? list.join(", ") : "none"}`;
 }
 
 // --- guard -----------------------------------------------------------------
@@ -345,7 +390,7 @@ function countsOf(net) {
 }
 
 // New build vs. the previous one. `prev` may be null (first build) or have the old schema.
-function runChecks(prev, net, sizeBytes, today) {
+function runChecks(prev, net, sizeBytes, today, { acceptDrop = false } = {}) {
   const failures = integrityErrors(net);
   const warnings = [];
   if (sizeBytes < GUARD.minBytes || sizeBytes > GUARD.maxBytes) {
@@ -360,7 +405,9 @@ function runChecks(prev, net, sizeBytes, today) {
   }));
   const dropped = perDay.filter((x) => x.prev > 0 && x.next < GUARD.minDayRatio * x.prev);
   if (dropped.length) {
-    failures.push(`trips dropped below ${GUARD.minDayRatio * 100} % of the previous build on: ${dropped.map((x) => `${x.date} (${x.prev} -> ${x.next})`).join(", ")}`);
+    const detail = `trips dropped below ${GUARD.minDayRatio * 100} % of the previous build on: ${dropped.map((x) => `${x.date} (${x.prev} -> ${x.next})`).join(", ")}`;
+    if (acceptDrop) warnings.push(`like-for-like drop accepted by manual run — ${detail}`);
+    else failures.push(detail);
   }
   if (perDay[0].prev > 0 && perDay[0].next === 0) failures.push(`no trips today (${today}) although the previous build has ${perDay[0].prev}`);
 
@@ -437,9 +484,10 @@ function runGuard(prev, today) {
     return { result, report: reportText(null, result, 0) };
   }
   const sizeBytes = fs.statSync(NETWORK_JSON).size;
-  const result = runChecks(prev, net, sizeBytes, today);
+  const result = runChecks(prev, net, sizeBytes, today, { acceptDrop: process.env.ACCEPT_DROP === "1" });
 
-  const vr = spawnSync(process.execPath, [VERIFY_SCRIPT], { cwd: ROOT, encoding: "utf8" });
+  // Same "today" as the rest of this run, even across midnight.
+  const vr = spawnSync(process.execPath, [VERIFY_SCRIPT], { cwd: ROOT, encoding: "utf8", env: { ...process.env, TODAY: today } });
   console.log((vr.stdout || "") + (vr.stderr || ""));
   if (vr.status !== 0) result.failures.push("verify_network.js failed (see the log above)");
 
@@ -491,6 +539,7 @@ function writeState(state) {
 async function main() {
   const t0 = Date.now();
   const seconds = () => ((Date.now() - t0) / 1000).toFixed(1);
+  const today = todayStr(); // computed once for the whole run
 
   if (isForced()) {
     log("PRE-CHECK: preskoceno (--force/FORCE) — stahuji vzdy.");
@@ -503,7 +552,7 @@ async function main() {
       const state = readState(STATE_PATH);
       const current = readNetwork(NETWORK_JSON); // unreadable -> do not skip, build again
       if (state && state.lastModified === remoteLM && current) {
-        const expiry = expiryStatus(current, todayStr());
+        const expiry = expiryStatus(current, today);
         if (expiry.expired) {
           // Nothing to rebuild, but a "successful" run would hide that the app has no timetable.
           log(`PRE-CHECK: zdroj beze zmeny a data expired on ${expiry.validUntil}`);
@@ -532,6 +581,7 @@ async function main() {
     }
   };
 
+  let csvNote = null;
   try {
     log(`STAHUJI ${SRC_URL} ...`);
     const dl = spawnSync(
@@ -552,9 +602,8 @@ async function main() {
     const extractor = detectExtractor();
     log(`Extraktor: ${extractor}`);
 
-    const today = todayStr();
-    const windowStart = defaultWindowStart(); // computed once, handed to the build
-    await filterFeed(extractor, ZIP_PATH, windowStart, KV_DIR, TMP_DIR);
+    const windowStart = defaultWindowStart(today); // computed once, handed to the build
+    csvNote = malformedReport((await filterFeed(extractor, ZIP_PATH, windowStart, KV_DIR, TMP_DIR)).malformed);
 
     const prev = readNetwork(NETWORK_JSON);
     if (fs.existsSync(NETWORK_JSON)) fs.copyFileSync(NETWORK_JSON, NETWORK_BACKUP);
@@ -570,12 +619,14 @@ async function main() {
 
     log("\n=== GUARD ===");
     const { result, report } = runGuard(prev, today);
-    log(report);
-    writeSummary(report);
+    log(report + "\n- " + csvNote);
+    writeSummary(`${report}\n- ${csvNote}`);
     log(`MEMORY: update_data.js peak RSS ${Math.round(process.resourceUsage().maxRSS / 1024)} MB`);
 
     if (result.failures.length > 0) {
-      if (prev) rollback();
+      // Restore whatever was there before, even if it could not be parsed; delete the
+      // rejected build only when there was no file at all.
+      if (fs.existsSync(NETWORK_BACKUP)) rollback();
       else fs.rmSync(NETWORK_JSON, { force: true });
       rmrf(TMP_DIR);
       log(`\nCELKEM: SELHALO za ${seconds()} s.`);
@@ -591,7 +642,7 @@ async function main() {
     log(`\nCELKEM: OK za ${seconds()} s. Guard prosel, data/network.json aktualizovano.`);
   } catch (e) {
     console.error("\nCHYBA:", e.message);
-    writeSummary(`## update-data: FAIL\n\n- ${e.message}\n`);
+    writeSummary(`## update-data: FAIL\n\n- ${e.message}\n${csvNote ? `- ${csvNote}\n` : ""}`);
     rollback();
     rmrf(TMP_DIR);
     process.exitCode = 1;

@@ -23,4 +23,4 @@ Polohy zastávek © přispěvatelé OpenStreetMap (ODbL). Data mohou obsahovat c
 
 ## Verze
 
-Aktuální: **v0.3.0** (viz `changelog.md`; stav projektu `STATUS.md`).
+Aktuální: **v0.4.0** (viz `changelog.md`; stav projektu `STATUS.md`).

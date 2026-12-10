@@ -17,8 +17,8 @@ function todayStr() {
   return process.env.TODAY || pragueDate();
 }
 
-function defaultWindowStart() {
-  return process.env.WINDOW_START || addDays(todayStr(), -WINDOW_DAYS_BACK);
+function defaultWindowStart(today = todayStr()) {
+  return process.env.WINDOW_START || addDays(today, -WINDOW_DAYS_BACK);
 }
 
 // Monday = 0 ... Sunday = 6 (same order as GTFS calendar.txt and service.d).

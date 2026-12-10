@@ -5,9 +5,9 @@
 const path = require("path");
 const net = require(path.join(__dirname, "..", "data", "network.json"));
 const { stopsAfter, resolveStopId, coLocatedGroups } = require("./routing.js");
-const { nextDepartures, tripCountOn, dataRange } = require("./timetable.js");
+const { nextDepartures, tripCountOn, dataRange, addDays, isServiceActive } = require("./timetable.js");
 const { planJourney } = require("./journey.js");
-const { addDays, isServiceActive, todayStr, weekdayIndex } = require("./pipeline_dates.js");
+const { todayStr, weekdayIndex } = require("./pipeline_dates.js");
 
 let passCount = 0;
 let failCount = 0;
@@ -172,7 +172,7 @@ function findPatterns(net, line, fromName, toName) {
   });
 }
 
-// Nekolik paterizch linek/domovskych smeru - staci, ze JEDNA z nich ma vsedni > vikend
+// Nekolik paterizch linek a smeru - staci, ze JEDNA z nich ma vsedni > vikend
 // (odolne vuci pripadnemu pretrasovani jedne konkretni linky mezi obnovami dat, misto
 // natvrdo linky 3 - HF-4).
 const BACKBONE_ROUTES = [

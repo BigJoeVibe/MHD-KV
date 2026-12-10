@@ -6,7 +6,7 @@
 (function () {
 
 const routing = (typeof require !== "undefined" && typeof module !== "undefined") ? require("./routing.js") : window.MHDRouting;
-const { resolveStopId } = routing;
+const { resolveStopId, normalizeName, normalizeLoose } = routing;
 
 function isServiceActive(service, dateStr) {
   if (service.rem.includes(dateStr)) return false;
@@ -22,12 +22,27 @@ function isServiceActive(service, dateStr) {
 }
 
 const DAY_MIN = 1440;
+const NIGHT_FROM = 18 * 60;          // from 18:00 on, early-morning trips mean tomorrow
+const PREVIOUS_DAY_UNTIL = 6 * 60;   // until 06:00, yesterday's late trips may still be running
 
 function addDays(dateStr, days) {
   const dt = new Date(Number(dateStr.slice(0, 4)), Number(dateStr.slice(4, 6)) - 1, Number(dateStr.slice(6, 8)) + days);
   const mm = String(dt.getMonth() + 1).padStart(2, "0");
   const dd = String(dt.getDate()).padStart(2, "0");
   return `${dt.getFullYear()}${mm}${dd}`;
+}
+
+const PRAGUE_CLOCK = new Intl.DateTimeFormat("cs-CZ", {
+  timeZone: "Europe/Prague", hourCycle: "h23",
+  year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric",
+});
+
+// A Date whose LOCAL fields (getDate, getHours, ...) show the Europe/Prague wall clock of
+// `instant`, so the app works in Karlovy Vary time whatever zone the device is set to.
+function pragueTime(instant = new Date()) {
+  const p = {};
+  for (const { type, value } of PRAGUE_CLOCK.formatToParts(instant)) p[type] = Number(value);
+  return new Date(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
 }
 
 // Memoized per network object: one board card asks for the same date thousands of
@@ -46,6 +61,12 @@ function activeServicesOn(net, dateStr) {
     byDate.set(dateStr, active);
   }
   return active;
+}
+
+// Trips of the PREVIOUS service day that run past midnight (times >= 24:00) are still on
+// the road in the small hours. Returns that day's active services, or null later in the day.
+function previousDayServices(net, dateStr, nowMin) {
+  return nowMin < PREVIOUS_DAY_UNTIL ? activeServicesOn(net, addDays(dateStr, -1)) : null;
 }
 
 const tripsPerServiceCache = new WeakMap(); // net -> Map(serviceId -> number of trips)
@@ -115,6 +136,13 @@ function dateCoverage(net, dateStr) {
   return { status: "ok", date: dateStr, validUntil };
 }
 
+// Evening of the last day in the data: the results would continue with tomorrow's early
+// trips, but that day is not in the timetable. `computedDate` is the date the results were
+// computed for. Returns the missing date (after the SELECTED date), or null.
+function missingNightDate(net, computedDate, selectedDate, nowMin) {
+  return nowMin >= NIGHT_FROM && computedDate === dataRange(net).validUntil ? addDays(selectedDate, 1) : null;
+}
+
 function patternDeparturesOn(net, patternId, dateStr) {
   const trips = net.trips[patternId] || [];
   const active = activeServicesOn(net, dateStr);
@@ -124,19 +152,6 @@ function patternDeparturesOn(net, patternId, dateStr) {
   }
   startMins.sort((a, b) => a - b);
   return startMins;
-}
-
-// Same matching rule as routing.js resolveStopId (prefix-strip + trim + lowercase),
-// duplicated here on purpose — routing.js is off-limits for this handoff and does not
-// export normalizeName.
-function normalizeName(name) {
-  return name.replace(/^Karlovy Vary,/, "").trim().toLowerCase();
-}
-
-// Diacritics-stripped normalizeName, for a second-pass fallback ONLY (STEP C1) — see
-// routing.js's copy of the same helper for why the exact pass must stay untouched.
-function normalizeLoose(name) {
-  return normalizeName(name).normalize("NFD").replace(/[̀-ͯ]/g, "");
 }
 
 // Unlike resolveStopId (first match only), returns EVERY stop id sharing the name —
@@ -207,7 +222,8 @@ function nextDepartures(net, stopIdOrName, dateStr, nowMin, opts = {}) {
   if (!stopId) return results;
 
   const activeToday = activeServicesOn(net, dateStr);
-  const activeTomorrow = nowMin >= 1080 ? activeServicesOn(net, addDays(dateStr, 1)) : null;
+  const activeTomorrow = nowMin >= NIGHT_FROM ? activeServicesOn(net, addDays(dateStr, 1)) : null;
+  const activeYesterday = previousDayServices(net, dateStr, nowMin);
 
   for (const patternId in net.patterns) {
     const pattern = net.patterns[patternId];
@@ -221,11 +237,13 @@ function nextDepartures(net, stopIdOrName, dateStr, nowMin, opts = {}) {
       // patternu) — 3. prvek tripu. Kdyz chybi, pouzit sablonu pattern.off.
       const offset = (tripOffs || pattern.off)[stopIndex];
       let depMin = startMin + offset;
-      // Noční přesah (linka 51 a pod.) — konvence z CLAUDE.md getUpcomingDepartures:
-      // kolem půlnoci se pozdní odjezd počítá vůči "dnešku" i po přechodu do dalšího dne.
+      if (activeYesterday && depMin >= DAY_MIN && depMin - DAY_MIN >= nowMin && activeYesterday.has(serviceId)) {
+        results.push({ line: pattern.line, headsign: pattern.headsign, patternId, stopIndex, depMin: depMin - DAY_MIN });
+      }
+      // Noční přesah (linka 51 a pod.): kolem půlnoci se pozdní odjezd počítá vůči "dnešku" i po přechodu do dalšího dne.
       // A trip shifted to the next day runs on TOMORROW's calendar, not today's.
       let active = activeToday;
-      if (nowMin >= 1080 && depMin < 420) {
+      if (nowMin >= NIGHT_FROM && depMin < 420) {
         depMin += DAY_MIN;
         active = activeTomorrow;
       }
@@ -243,7 +261,8 @@ function nextDepartures(net, stopIdOrName, dateStr, nowMin, opts = {}) {
 const MHDTimetable = {
   isServiceActive, activeServicesOn, patternDeparturesOn, nextDepartures,
   resolveStopIds, boardDepartures, matchStopNames, normalizeName, normalizeLoose,
-  addDays, tripCountOn, dataRange, referenceDate, dateCoverage
+  addDays, tripCountOn, dataRange, referenceDate, dateCoverage, pragueTime,
+  previousDayServices, missingNightDate
 };
 
 if (typeof module !== "undefined" && module.exports) module.exports = MHDTimetable;

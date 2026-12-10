@@ -7,6 +7,17 @@ Backlog byl přesunut do `TASK.md`.
 
 ---
 
+## 2026-12-10 — v0.4.0 (Phase 1 "Quality & cleanup") — merged to `main`, tag waits for a green data run
+
+- **The app says what it does not know:** a banner when the timetable has not been refreshed for over 3 days, the
+  stop named when a saved route no longer matches, a load error with „Zkusit znovu“, a note on the last data
+  evening. Also: Prague time on any device, yesterday's trips after midnight, Tabule remembers the stop.
+- **Pipeline:** a manual run can accept a drop in trips (`accept_drop`); a damaged CSV line no longer swallows the
+  following ones, and damaged MHD KV stop times fail the run.
+- **Tests and CI:** frozen network sample, `node scripts/run_tests.js` (6 suites), `test.yml` on every push.
+- **Cleanup and privacy:** dead F1 code, the day-type badge, `index_raw.html`, `Linka3.pdf` and `proto_routing.py`
+  removed; overridden stop coordinates now come from OpenStreetMap; new section „O aplikaci“ with attribution.
+
 ## 2026-12-10 — v0.3.0 (Phase 0 "Rescue": data pipeline + app correctness) — merged to `main`, first data run pending
 
 - **Nightly data update fixed** (failing since 2026-11-29, out of memory): every file of the national feed is
