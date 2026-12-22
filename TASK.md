@@ -5,7 +5,7 @@ Jen otevřená práce. Stav projektu: `STATUS.md`. Hotové a historické sekce (
 
 ## TEĎ
 
-- Fáze 1 (v0.4.0) hotová 10. 12. 2026. Zbývá: tag `v0.4.0` po prvním zeleném datovém běhu.
+- Fáze 1 (v0.4.0) hotová a označená 10. 12. 2026.
 - Drobnosti z RESULT Fáze 1: předchozí den po půlnoci i pro 2. nohu přestupu · odstranit nepoužitý override `tesco` · Tabule zastávka do Exportu/Importu · v `docs/DATA_SOURCES.md` popsat `accept_drop` a smazat zmínky o `DATA.routes`.
 
 ## PŘÍŠTĚ — Fáze 2 „Funkce"

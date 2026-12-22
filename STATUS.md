@@ -5,7 +5,7 @@ Jediný zdroj pravdy o aktuálním stavu. Manager aktualizuje po každém uzavř
 
 ## Nasazeno
 
-- **Verze:** v0.4.0 (Fáze 1 „Kvalita a úklid", sloučeno do `main` 10. 12. 2026 21:30, merge `ba65290`). Tag `v0.3.0` hotový; **tag `v0.4.0` čeká na první zelený datový běh po sloučení.**
+- **Verze:** v0.4.0 (Fáze 1 „Kvalita a úklid", sloučeno do `main` 10. 12. 2026 21:30, merge `ba65290`). Tagy `v0.3.0` i `v0.4.0` hotové (10. 12.).
 - **Data:** první zelený běh nové obnovy #142 (10. 12. 20:54): `network.json` 97 kB (dřív 3,2 MB), 22 linek,
   148 zastávek, 1 653 spojů, 26 kalendářů, okno 3. 12. – **31. 12. 2026**. Zdroj z 9. 12. 2026.
 - **Výkon:** první vykreslení Moje trasy na PC 0,13 s (dřív 12–20 s). Telefon zatím neověřen.
@@ -19,7 +19,7 @@ Jediný zdroj pravdy o aktuálním stavu. Manager aktualizuje po každém uzavř
 
 ## Rozpracováno
 
-- Nic. Fáze 1 hotová a zrevidovaná 10. 12. (testy 6/6, verify 19/19, CI zelené). Zbývá tag `v0.4.0` (po zeleném datovém běhu) + commit úpravy archivu (soukromí).
+- Nic. Fáze 1 hotová, zrevidovaná a označená v0.4.0 (10. 12.). Čeká se jen na první ostrý datový běh po sloučení (pád = Issue „Obnova dat selhala").
 
 ## Čeká na Joea (nic nezbytného)
 
