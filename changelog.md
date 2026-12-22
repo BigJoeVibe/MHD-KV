@@ -7,6 +7,11 @@ Backlog byl přesunut do `TASK.md`.
 
 ---
 
+## 2026-12-22 — fix: data update and stops without coordinates
+
+- **Stops without coordinates no longer fail the data update:** a stop with no position in the source gets `null`
+  coordinates and is reported as a warning; the run still fails when more than 10 % of stops have none.
+
 ## 2026-12-10 — v0.4.0 (Phase 1 "Quality & cleanup") — merged to `main`, tagged `v0.4.0`
 
 - **The app says what it does not know:** a banner when the timetable has not been refreshed for over 3 days, the

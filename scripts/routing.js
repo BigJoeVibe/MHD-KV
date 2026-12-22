@@ -118,8 +118,10 @@ function coLocatedGroups(net) {
 
   for (let i = 0; i < ids.length; i++) {
     const a = net.stops[ids[i]];
+    if (a.lat === null || a.lon === null) continue; // unknown position: never "the same place"
     for (let j = i + 1; j < ids.length; j++) {
       const b = net.stops[ids[j]];
+      if (b.lat === null || b.lon === null) continue;
       const dist = haversineMeters(a.lat, a.lon, b.lat, b.lon);
       const sameName = normalizeName(a.n) === normalizeName(b.n);
       const maxM = sameName ? SAME_NAME_MAX_M : DIFF_NAME_MAX_M;

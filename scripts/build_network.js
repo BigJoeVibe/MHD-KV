@@ -215,8 +215,9 @@ for (const t of windowTrips) {
       if (override) overrideUsed.add(nameKey);
       stops[k] = {
         n: (m.stop_name || '').replace(/^Karlovy Vary,/, ''),
-        lat: override ? override[0] : rawLat,
-        lon: override ? override[1] : rawLon,
+        // No position anywhere -> null, never 0,0 (the guard only warns about null).
+        lat: override ? override[0] : missingGps ? null : rawLat,
+        lon: override ? override[1] : missingGps ? null : rawLon,
       };
     }
   }

@@ -37,6 +37,7 @@ const LINE_RE = /^425\d{3}$/;
 // Guard limits (docs/DATA_SOURCES.md -> Test/QA B).
 const GUARD = {
   minDayRatio: 0.7,          // new trips per date vs. previous build, same date
+  maxNoGpsRatio: 0.1,        // stops without a position: a few only warn, more = broken source
   minBytes: 20 * 1024,
   maxBytes: 1.5 * 1024 * 1024,
   box: { latMin: 50.10, latMax: 50.35, lonMin: 12.65, lonMax: 13.05 }, // Karlovy Vary area
@@ -339,6 +340,11 @@ function malformedReport(malformed) {
 
 // --- guard -----------------------------------------------------------------
 
+// Stops the source has no position for (build_network.js writes null).
+function stopsWithoutGps(net) {
+  return Object.values(net.stops).filter((s) => s.lat === null && s.lon === null);
+}
+
 // Structural problems that would break the app.
 function integrityErrors(net) {
   for (const key of ["meta", "stops", "patterns", "trips", "services"]) {
@@ -358,7 +364,12 @@ function integrityErrors(net) {
     }
   }
   const { latMin, latMax, lonMin, lonMax } = GUARD.box;
+  const noGps = stopsWithoutGps(net);
+  if (noGps.length > GUARD.maxNoGpsRatio * Object.keys(net.stops).length) {
+    errors.push(`${noGps.length} of ${Object.keys(net.stops).length} stops have no coordinates`);
+  }
   for (const s of Object.values(net.stops)) {
+    if (s.lat === null && s.lon === null) continue;
     if (!(s.lat >= latMin && s.lat <= latMax && s.lon >= lonMin && s.lon <= lonMax)) {
       errors.push(`stop "${s.n}": coordinates ${s.lat},${s.lon} outside the KV area`);
     }
@@ -397,6 +408,9 @@ function runChecks(prev, net, sizeBytes, today, { acceptDrop = false } = {}) {
     failures.push(`file size ${(sizeBytes / 1024).toFixed(0)} KB outside ${GUARD.minBytes / 1024}–${GUARD.maxBytes / 1024} KB`);
   }
   if (failures.length > 0) return { failures, warnings, perDay: [], counts: null };
+
+  const noGps = stopsWithoutGps(net).map((s) => s.n);
+  if (noGps.length) warnings.push(`stops without coordinates (add them to COORD_OVERRIDES): ${noGps.join(", ")}`);
 
   const perDay = dateRange(today, addDays(today, 6)).map((date) => ({
     date,

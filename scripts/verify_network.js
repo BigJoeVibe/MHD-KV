@@ -42,13 +42,15 @@ console.log("\n--- Uplnost ---");
 const stopIds = Object.keys(net.stops);
 let withName = 0;
 let withGps = 0;
-const zeroGps = [];
+const badGps = [];
+const noGps = []; // null = the source has no position; update_data.js warns and limits the number
 for (const id of stopIds) {
   const s = net.stops[id];
   if (s.n) withName++;
   const validGps = typeof s.lat === "number" && typeof s.lon === "number" && s.lat !== 0 && s.lon !== 0;
   if (validGps) withGps++;
-  else if (typeof s.lat === "number" && typeof s.lon === "number") zeroGps.push(`${id} (${s.n}): ${s.lat},${s.lon}`);
+  else if (s.lat === null && s.lon === null) noGps.push(s.n);
+  else badGps.push(`${id} (${s.n}): ${s.lat},${s.lon}`);
 }
 if (withName === stopIds.length) {
   pass(`vsechny zastavky maji jmeno (${withName}/${stopIds.length})`);
@@ -56,10 +58,11 @@ if (withName === stopIds.length) {
   fail(`chybi jmeno u ${stopIds.length - withName} zastavek`);
 }
 console.log(`INFO: zastavek s validni GPS (0,0 se nepocita): ${withGps}/${stopIds.length}`);
-if (withGps === stopIds.length) {
-  pass("vsechny zastavky maji validni GPS (zadna 0,0)");
+if (noGps.length) console.log(`WARN: zastavky bez GPS ve zdroji: ${noGps.join("; ")}`);
+if (badGps.length === 0) {
+  pass("zadna zastavka nema neplatnou GPS (0,0)");
 } else {
-  fail(`${stopIds.length - withGps} zastavek ma chybejici/nulovou GPS: ${zeroGps.join("; ")}`);
+  fail(`${badGps.length} zastavek ma neplatnou GPS: ${badGps.join("; ")}`);
 }
 
 // --- Integrita ---

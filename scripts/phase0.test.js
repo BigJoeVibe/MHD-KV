@@ -9,6 +9,7 @@ const { spawnSync } = require("child_process");
 const T = require("./timetable.js");
 const J = require("./journey.js");
 const { parseCsvLine, runChecks, expiryStatus } = require("./update_data.js");
+const { coLocatedGroups } = require("./routing.js");
 const { weekdayIndex, dateRange } = require("./pipeline_dates.js");
 
 let failed = 0;
@@ -171,7 +172,7 @@ try {
   write("routes.txt", ["route_id,route_short_name", "R1,425001", "R2,425002"]);
   write("trips.txt", ["route_id,service_id,trip_id,trip_headsign,direction_id",
     "R1,weekly,t1,B,0", "R1,listed,t2,B,0", "R2,history,t3,B,0", "R1,sundays,t4,B,0"]);
-  write("stops.txt", ["stop_id,stop_name,stop_lat,stop_lon", "a,A,50.2,12.8", "b,B,50.21,12.81", "old,Old,50.22,12.82"]);
+  write("stops.txt", ["stop_id,stop_name,stop_lat,stop_lon", "a,A,50.2,12.8", "b,B,0,0", "old,Old,50.22,12.82"]);
   write("stop_times.txt", ["trip_id,arrival_time,departure_time,stop_id,stop_sequence",
     "t1,08:00:00,08:00:00,a,0", "t1,08:10:00,08:10:00,b,1", "t2,09:00:00,09:00:00,a,0", "t2,09:10:00,09:10:00,b,1",
     "t3,10:00:00,10:00:00,old,0", "t3,10:10:00,10:10:00,b,1", "t4,11:00:00,11:00:00,a,0", "t4,11:10:00,11:10:00,b,1"]);
@@ -188,6 +189,8 @@ try {
     `meta: window ${out.meta.windowStart} - ${out.meta.validUntil}`);
   check(Object.keys(out.services).length === 2, `identical calendars are merged (${Object.keys(out.services).join(", ")})`);
   check(same(out.meta.lines, [1]) && !Object.values(out.stops).some((s) => s.n === "Old"), "the history-only trip, its line and stop are gone");
+  const noGps = Object.values(out.stops).find((s) => s.n === "B");
+  check(noGps.lat === null && noGps.lon === null, "a stop at 0,0 in the source gets null coordinates");
   const dates = Object.values(out.services).flatMap((s) => [s.s, s.e, ...s.add, ...s.rem]);
   check(dates.every((d) => d >= "20260101" && d <= "20260118"), "no service date outside the window");
   check(T.tripCountOn(out, "20260102") === 2 && T.tripCountOn(out, "20260103") === 0 && T.tripCountOn(out, "20260104") === 1,
@@ -220,6 +223,19 @@ check(failures(fakeNet(100, "20261201"), fakeNet(100)).length === 0, "dates the 
 check(failures(fakeNet(100), fakeNet(100), 10 * KB).length === 1, "too small file fails");
 check(failures(fakeNet(100), fakeNet(100), 2000 * KB).length === 1, "too large file fails");
 check(failures(null, fakeNet(5, "20270131", { n: "Zero", lat: 0, lon: 0 })).length === 1, "stop at 0,0 fails");
+
+// A few stops without a position warn; many of them mean a broken source.
+const manyStops = (withoutGps) => {
+  const net = fakeNet(5);
+  for (let i = 0; i < 18; i++) net.stops[`X${i}`] = i < withoutGps ? { n: `X${i}`, lat: null, lon: null } : stop(`X${i}`);
+  return net;
+};
+const noPosition = runChecks(null, manyStops(2), 100 * KB, TODAY);
+check(noPosition.failures.length === 0 && noPosition.warnings.some((w) => w.includes("X0, X1")), "2 of 20 stops without coordinates only warn, by name");
+check(failures(null, manyStops(3)).some((f) => f.includes("no coordinates")), "3 of 20 stops without coordinates fail");
+check(coLocatedGroups({ stops: { A: { n: "A", lat: null, lon: null }, B: { n: "B", lat: null, lon: null } } }).length === 0,
+  "stops without coordinates are never the same place");
+
 const broken = fakeNet(3);
 broken.trips.P[0] = [300, "C9"];
 check(failures(null, broken).length === 1, "trip with an unknown service fails");
