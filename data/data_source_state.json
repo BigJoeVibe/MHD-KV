@@ -1,13 +1,13 @@
 {
-  "lastModified": "Wed, 23 Dec 2026 21:52:17 GMT",
-  "size": 89805533,
-  "updatedAt": "2026-12-24T10:00:40.208Z",
-  "lastChecked": "2026-12-24T10:00:40.208Z",
+  "lastModified": "Thu, 24 Dec 2026 21:47:20 GMT",
+  "size": 90220971,
+  "updatedAt": "2026-12-25T10:06:45.731Z",
+  "lastChecked": "2026-12-25T10:06:45.731Z",
   "counts": {
     "lines": 23,
     "stops": 149,
     "patterns": 355,
-    "trips": 3415,
-    "services": 52
+    "trips": 3411,
+    "services": 51
   }
 }
