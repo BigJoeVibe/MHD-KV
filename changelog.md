@@ -7,6 +7,13 @@ Backlog byl přesunut do `TASK.md`.
 
 ---
 
+## 2026-12-29 — fix: short source outages no longer fail the data update
+
+- **An unreachable source is tolerated** (timeout, connection errors, HTTP 5xx) while the data is not expired and the
+  last successful check is at most 3 days old: the run passes with a warning and leaves data and state untouched.
+- **Why:** run #162 reported a failure for a short outage of the source although the data was fine. Other errors
+  (HTTP 4xx, certificate, broken ZIP, build, guard) fail at once, and an open failure issue stays open until a real success.
+
 ## 2026-12-22 — fix: data update and stops without coordinates
 
 - **Stops without coordinates no longer fail the data update:** a stop with no position in the source gets `null`

@@ -8,6 +8,7 @@
 //   date window -> data_raw/kv_gtfs/ -> build_network.js -> guard -> keep new data or roll back.
 // Every file of the national feed is STREAMED line by line, so memory depends on the size
 // of the KV subset, not on the size of the source.
+// A short outage of the source is tolerated while our data is fresh (see outageDecision).
 // --force (or env FORCE=1/true) skips the pre-check (workflow_dispatch, tests).
 // Env ACCEPT_DROP=1 (manual run only) lets a checked drop in trips through the guard.
 // Env TODAY / WINDOW_START override the dates (tests).
@@ -16,7 +17,7 @@ const fs = require("fs");
 const path = require("path");
 const readline = require("readline");
 const { spawn, spawnSync } = require("child_process");
-const { addDays, todayStr, defaultWindowStart, lastActiveDate, dateRange } = require("./pipeline_dates.js");
+const { addDays, pragueDate, todayStr, defaultWindowStart, lastActiveDate, dateRange } = require("./pipeline_dates.js");
 const { tripCountOn, activeServicesOn, dataRange } = require("./timetable.js");
 
 const ROOT = path.join(__dirname, "..");
@@ -34,6 +35,10 @@ const VERIFY_SCRIPT = path.join(ROOT, "scripts", "verify_network.js");
 const AGENCY_ID_PREFIX = "JDFA-48364282";
 const LINE_RE = /^425\d{3}$/;
 
+// curl exit codes that mean the source is unreachable: DNS, connect, partial file, timeout,
+// TLS connect, empty reply, send/receive error. 22 (-f) counts only with HTTP 5xx.
+const OUTAGE_CURL_EXITS = [5, 6, 7, 18, 28, 35, 52, 55, 56];
+
 // Guard limits (docs/DATA_SOURCES.md -> Test/QA B).
 const GUARD = {
   minDayRatio: 0.7,          // new trips per date vs. previous build, same date
@@ -45,6 +50,7 @@ const GUARD = {
   expiringDays: 7,           // open the "timetable ends" issue this many days ahead
   warnStopRatio: 0.8,
   warnMinLines: 15,
+  maxOutageDays: 3,          // source outage is tolerated this long after the last check (app banner rule)
 };
 
 function log(...args) {
@@ -456,6 +462,33 @@ function expiryStatus(net, today) {
   };
 }
 
+// --- source outage ---------------------------------------------------------
+
+function isOutage(curlExit, httpStatus) {
+  if (curlExit === 22) return httpStatus >= 500 && httpStatus <= 599;
+  return OUTAGE_CURL_EXITS.includes(curlExit);
+}
+
+// May the run pass although the source is down? Yes while our data is usable and the last
+// successful check is at most GUARD.maxOutageDays calendar days (Prague) old — the same rule
+// as the app's "not refreshed" banner (renderStaleBanner in index.html).
+function outageDecision(net, state, today) {
+  if (!net) return { tolerate: false, reason: "data/network.json is missing or unreadable" };
+  const expiry = expiryStatus(net, today);
+  if (expiry.expired) return { tolerate: false, reason: `data expired on ${expiry.validUntil}` };
+  const lastChecked = state && (state.lastChecked || state.updatedAt);
+  const instant = new Date(lastChecked || NaN);
+  if (isNaN(instant)) return { tolerate: false, reason: "age of the data unknown (no valid lastChecked or updatedAt)" };
+  const checkedDate = pragueDate(instant);
+  const lastFreshDay = addDays(checkedDate, GUARD.maxOutageDays);
+  if (lastFreshDay < today) {
+    return { tolerate: false, reason: `last successful check ${lastChecked} is more than ${GUARD.maxOutageDays} days old` };
+  }
+  // Expired data ends the tolerance too, whichever comes first.
+  const lastDay = lastFreshDay < expiry.validUntil ? lastFreshDay : expiry.validUntil;
+  return { tolerate: true, lastChecked, failsFrom: addDays(lastDay, 1), expiry };
+}
+
 function reportText(net, result, sizeBytes) {
   const ok = result.failures.length === 0;
   const out = [`## update-data: ${ok ? "PASS" : "FAIL"}`, ""];
@@ -542,6 +575,29 @@ function readState(statePath) {
   }
 }
 
+// HTTP status of the last response in a curl header dump (the final one after redirects).
+function lastHttpStatus(headersPath) {
+  if (!fs.existsSync(headersPath)) return null;
+  const all = [...fs.readFileSync(headersPath, "utf8").matchAll(/^HTTP\/\S+\s+(\d{3})/gm)];
+  return all.length ? Number(all[all.length - 1][1]) : null;
+}
+
+// A tolerated outage: the run passes, but writes neither the state (its age must keep
+// growing) nor the data. `source_down` keeps the workflow from closing the failure issue.
+function reportOutage(error, decision) {
+  const oneLine = error.replace(/\s+/g, " ").trim();
+  log(`::warning::Source unavailable, tolerated until ${decision.failsFrom}: ${oneLine.replace(/%/g, "%25")}`);
+  writeSummary([
+    "## update-data: SOURCE UNAVAILABLE (tolerated)",
+    "",
+    `- ${oneLine}`,
+    `- last successful check: ${decision.lastChecked}`,
+    `- an outage will fail the run from: ${decision.failsFrom}`,
+  ].join("\n") + "\n");
+  writeOutputs(decision.expiry);
+  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, "source_down=true\n");
+}
+
 // lastChecked changes on every successful run, so the workflow commits daily — that also
 // keeps GitHub from disabling the schedule after 60 days without activity.
 function writeState(state) {
@@ -600,11 +656,17 @@ async function main() {
     log(`STAHUJI ${SRC_URL} ...`);
     const dl = spawnSync(
       "curl",
-      ["-sSL", "-f", "--retry", "2", "--connect-timeout", "30", "--max-time", "540", "-D", HEADERS_PATH, "-o", ZIP_PATH, SRC_URL],
+      ["-sSL", "-f", "--retry", "2", "--connect-timeout", "30", "--max-time", "540", "--retry-max-time", "540", "-D", HEADERS_PATH, "-o", ZIP_PATH, SRC_URL],
       { encoding: "utf8" }
     );
     if (dl.status !== 0 || !fs.existsSync(ZIP_PATH)) {
-      throw new Error(`Stazeni ZIPu selhalo (curl exit ${dl.status}): ${dl.stderr || ""}`);
+      const error = `Stazeni ZIPu selhalo (curl exit ${dl.status}): ${dl.stderr || ""}`;
+      if (!isOutage(dl.status, lastHttpStatus(HEADERS_PATH))) throw new Error(error);
+      const decision = outageDecision(readNetwork(NETWORK_JSON), readState(STATE_PATH), today);
+      if (!decision.tolerate) throw new Error(`${error.trim()}\n- outage not tolerated: ${decision.reason}`);
+      reportOutage(error, decision);
+      rmrf(TMP_DIR);
+      return;
     }
     const zipSize = fs.statSync(ZIP_PATH).size;
     if (zipSize < 10 * 1024 * 1024) {
@@ -663,6 +725,6 @@ async function main() {
   }
 }
 
-module.exports = { parseCsvLine, streamCSV, detectExtractor, filterFeed, integrityErrors, runChecks, reportText, expiryStatus };
+module.exports = { parseCsvLine, streamCSV, detectExtractor, filterFeed, integrityErrors, runChecks, reportText, expiryStatus, isOutage, outageDecision };
 
 if (require.main === module) main();

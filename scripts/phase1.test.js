@@ -9,7 +9,7 @@ const zlib = require("zlib");
 const { spawnSync } = require("child_process");
 const T = require("./timetable.js");
 const J = require("./journey.js");
-const { streamCSV, detectExtractor, runChecks } = require("./update_data.js");
+const { streamCSV, detectExtractor, runChecks, isOutage } = require("./update_data.js");
 const { net } = require("./fixtures/load.js");
 
 let failed = 0;
@@ -176,7 +176,8 @@ async function csvReader(tmp) {
 }
 
 // The whole update_data.js in a temporary copy of the project; a preload replaces curl.
-function runUpdate(tmp, name, stopTimes) {
+// `acceptBuild` replaces verify_network.js, which needs a full-size network.
+function runUpdate(tmp, name, stopTimes, { tripIds = ["KV-1", "KV-2"], acceptBuild = false } = {}) {
   const dir = path.join(tmp, name);
   const file = (...p) => path.join(dir, ...p);
   fs.mkdirSync(file("scripts"), { recursive: true });
@@ -184,10 +185,11 @@ function runUpdate(tmp, name, stopTimes) {
   for (const f of ["update_data.js", "build_network.js", "verify_network.js", "pipeline_dates.js", "timetable.js", "routing.js", "journey.js"]) {
     fs.copyFileSync(path.join(__dirname, f), file("scripts", f));
   }
+  if (acceptBuild) fs.writeFileSync(file("scripts", "verify_network.js"), "");
   fs.writeFileSync(file("feed.zip"), zip([
     ["agency.txt", lines("agency_id,agency_name", "JDFA-48364282,DPKV")],
     ["routes.txt", lines("route_id,agency_id,route_short_name", "R1,JDFA-48364282,425001")],
-    ["trips.txt", lines("route_id,service_id,trip_id,trip_headsign", "R1,S1,KV-1,B", "R1,S1,KV-2,B")], // no direction_id
+    ["trips.txt", lines("route_id,service_id,trip_id,trip_headsign", ...tripIds.map((id) => `R1,S1,${id},B`))], // no direction_id
     ["calendar.txt", lines("service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date", "S1,1,1,1,1,1,1,1,20261201,20261231")],
     ["calendar_dates.txt", lines("service_id,date,exception_type")],
     ["stop_times.txt", lines("trip_id,arrival_time,departure_time,stop_id,stop_sequence", ...stopTimes)],
@@ -206,7 +208,7 @@ function runUpdate(tmp, name, stopTimes) {
     };`);
   const run = spawnSync(process.execPath, ["-r", file("stub.js"), file("scripts", "update_data.js"), "--force"], {
     encoding: "utf8",
-    env: { ...process.env, TODAY: "20261210", WINDOW_START: "", ACCEPT_DROP: "", GITHUB_OUTPUT: "", GITHUB_STEP_SUMMARY: file("summary.md") },
+    env: { ...process.env, TODAY: "20261210", WINDOW_START: "", ACCEPT_DROP: "", GITHUB_OUTPUT: file("output.txt"), GITHUB_STEP_SUMMARY: file("summary.md") },
   });
   const read = (...p) => (fs.existsSync(file(...p)) ? fs.readFileSync(file(...p), "utf8") : "");
   return { status: run.status, log: run.stdout + run.stderr, read };
@@ -231,6 +233,89 @@ function pipeline(tmp) {
   check(kv.status === 1 && !kv.log.includes("BUILD:") && /stop_times\.txt: 1 radek/.test(kv.read("summary.md")),
     "a malformed MHD KV stop_times row fails the run before the build");
   check(kv.read("data", "network.json") === "previous file, not JSON {", "the previous file is untouched");
+
+  // A run that passes the guard: enough trips to reach the minimum file size.
+  const ids = Array.from({ length: 3000 }, (_, i) => `KV-${i}`);
+  const times = ids.flatMap((id, i) => {
+    const at = (m) => `${String(5 + Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}:00`;
+    const start = i % 900;
+    return [`${id},${at(start)},${at(start)},a,0`, `${id},${at(start + 5)},${at(start + 5)},b,1`];
+  });
+  const good = runUpdate(tmp, "good", times, { tripIds: ids, acceptBuild: true });
+  check(good.status === 0 && good.read("output.txt") === "expiring=false\nvalid_until=20261231\n",
+    `a successful run does not write source_down (exit ${good.status})`);
+}
+
+// update_data.js with a source that fails: a preload makes the HEAD request and the download
+// of the stubbed curl fail, so nothing is downloaded. TODAY is 2026-12-29.
+const OUTAGE_NET = { meta: { validUntil: "20261231" }, services: {} };
+const checkedOn = (day) => ({ lastModified: "OLD", lastChecked: `2026-12-${day}T12:00:00.000Z` });
+
+function runOutage(tmp, name, { exit = 28, http = null, state = checkedOn(28), network = JSON.stringify(OUTAGE_NET) }) {
+  const dir = path.join(tmp, name);
+  const file = (...p) => path.join(dir, ...p);
+  fs.mkdirSync(file("scripts"), { recursive: true });
+  fs.mkdirSync(file("data"));
+  for (const f of ["update_data.js", "pipeline_dates.js", "timetable.js", "routing.js"]) {
+    fs.copyFileSync(path.join(__dirname, f), file("scripts", f));
+  }
+  const stateText = JSON.stringify(state);
+  fs.writeFileSync(file("data", "network.json"), network);
+  fs.writeFileSync(file("data", "data_source_state.json"), stateText);
+  fs.writeFileSync(file("stub.js"), `
+    const cp = require("child_process"), fs = require("fs");
+    const real = cp.spawnSync;
+    cp.spawnSync = (cmd, args, options) => {
+      if (cmd !== "curl") return real(cmd, args, options);
+      if (!args.includes("-o")) return { status: 28, stdout: "", stderr: "" };
+      const http = ${JSON.stringify(http)};
+      if (http) fs.writeFileSync(args[args.indexOf("-D") + 1], "HTTP/2 " + http + "\\r\\n\\r\\n");
+      return { status: ${exit}, stdout: "", stderr: "curl: (${exit}) first line\\nsecond line\\n" };
+    };`);
+  const run = spawnSync(process.execPath, ["-r", file("stub.js"), file("scripts", "update_data.js")], {
+    encoding: "utf8",
+    env: { ...process.env, FORCE: "", TODAY: "20261229", GITHUB_OUTPUT: file("output.txt"), GITHUB_STEP_SUMMARY: file("summary.md") },
+  });
+  const read = (...p) => (fs.existsSync(file(...p)) ? fs.readFileSync(file(...p), "utf8") : "");
+  return {
+    status: run.status,
+    log: run.stdout + run.stderr,
+    output: read("output.txt"),
+    summary: read("summary.md"),
+    untouched: read("data", "data_source_state.json") === stateText && read("data", "network.json") === network,
+  };
+}
+
+function outage(tmp) {
+  console.log("\n--- update_data.js: source outage ---");
+  const day1 = runOutage(tmp, "o-day1", {});
+  check(day1.status === 0 && day1.untouched, `timeout, checked yesterday -> exit ${day1.status}, data and state untouched`);
+  check(day1.output === "expiring=true\nvalid_until=20261231\nsource_down=true\n", "outputs: expiry of the current data + source_down");
+  check(day1.summary.startsWith("## update-data: SOURCE UNAVAILABLE (tolerated)") && day1.summary.includes("first line second line")
+    && day1.summary.includes("will fail the run from: 20270101"), "the summary says tolerated, why and until when");
+  check(/^::warning::.*first line second line\r?$/m.test(day1.log), "the annotation is a single line");
+  const day3 = runOutage(tmp, "o-day3", { state: checkedOn(26) });
+  check(day3.status === 0, "3 calendar days old -> tolerated");
+  const day4 = runOutage(tmp, "o-day4", { state: checkedOn(25) });
+  check(day4.status === 1 && day4.untouched && day4.output === "" && day4.summary.includes("more than 3 days old"), "4 days old -> fails");
+  // 23:30 UTC on 25 Dec is already 26 Dec in Prague.
+  check(runOutage(tmp, "o-prague", { state: { lastChecked: "2026-12-25T23:30:00.000Z" } }).status === 0, "the age counts Prague dates");
+  check(runOutage(tmp, "o-updated", { state: { updatedAt: "2026-12-28T12:00:00.000Z" } }).status === 0, "updatedAt is the fallback");
+  for (const [name, state] of [["o-nodate", {}], ["o-baddate", { lastChecked: "x", updatedAt: "y" }], ["o-nostate", null]]) {
+    const run = runOutage(tmp, name, { state });
+    check(run.status === 1 && run.summary.includes("age of the data unknown"), `${name}: unknown age -> fails`);
+  }
+  const old = runOutage(tmp, "o-expired", { network: JSON.stringify({ meta: { validUntil: "20261228" }, services: {} }) });
+  check(old.status === 1 && old.summary.includes("data expired on 20261228"), "expired data -> fails");
+  const broken = runOutage(tmp, "o-broken", { network: "not JSON {" });
+  check(broken.status === 1 && broken.untouched && broken.summary.includes("unreadable"), "unreadable network.json -> fails");
+  check(runOutage(tmp, "o-503", { exit: 22, http: 503 }).status === 0, "HTTP 503 -> tolerated");
+  for (const [name, opts] of [["o-404", { exit: 22, http: 404 }], ["o-cert", { exit: 60 }]]) {
+    const run = runOutage(tmp, name, opts);
+    check(run.status === 1 && run.untouched && !run.output.includes("source_down"), `${name}: not an outage, fails with fresh data`);
+  }
+  check([5, 6, 7, 18, 28, 35, 52, 55, 56].every((c) => isOutage(c, null)) && ![0, 1, 23, 60, null].some((c) => isOutage(c, null))
+    && !isOutage(22, null), "which curl exits are an outage");
 }
 
 (async () => {
@@ -238,6 +323,7 @@ function pipeline(tmp) {
   try {
     await csvReader(tmp);
     pipeline(tmp);
+    outage(tmp);
   } catch (e) {
     check(false, `unexpected error: ${e.stack}`);
   } finally {

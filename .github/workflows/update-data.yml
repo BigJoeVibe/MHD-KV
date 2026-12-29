@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: '24' }
       - name: Run update
-        id: update              # outputs: expiring, valid_until
+        id: update              # outputs: expiring, valid_until, source_down
         run: node scripts/update_data.js
         timeout-minutes: 15     # a hung run must fail (and be reported), not just get cancelled
         env:
@@ -81,7 +81,7 @@ jobs:
             gh issue create --title "Obnova dat selhala" --label data-update-failed --body "$RUN_URL"
           fi
       - name: Close the failure issue after a good run
-        if: success()
+        if: success() && steps.update.outputs.source_down != 'true'   # a tolerated outage is not a good run
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
