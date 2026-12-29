@@ -6,6 +6,10 @@ Jen otevřená práce. Stav projektu: `STATUS.md`. Hotové a historické sekce (
 ## TEĎ
 
 - Fáze 1 (v0.4.0) hotová a označená 10. 12. 2026.
+- **Po Novém roce (zapsáno 22. 12. 2026):**
+  - Linka 10 (nová od 1. 1. 2027): doplnit barvu (`LINE_COLORS`) a odkaz (`DPKV_LINE_URLS`); zkontrolovat ostatní odkazy na dpkv.cz.
+  - Zastávka „Krajský úřad rozcestí": doplnit polohu do `COORD_OVERRIDES` (22. 12. nedohledána, ani na DPKV).
+  - Rozhodnout, jak zacházet s koncem platnosti dat 31. 12. 2033.
 - Drobnosti z RESULT Fáze 1: předchozí den po půlnoci i pro 2. nohu přestupu · odstranit nepoužitý override `tesco` · Tabule zastávka do Exportu/Importu · v `docs/DATA_SOURCES.md` popsat `accept_drop` a smazat zmínky o `DATA.routes`.
 
 ## PŘÍŠTĚ — Fáze 2 „Funkce"
@@ -36,6 +40,7 @@ Jen otevřená práce. Stav projektu: `STATUS.md`. Hotové a historické sekce (
 ## RIZIKA / ZNÁMÁ OMEZENÍ
 
 - Zdroj může zveřejnit JŘ na nový rok pozdě → hláška + orientační režim (Fáze 0), Issue 7 dní předem.
+  Od 22. 12. 2026 zdroj uvádí konec až 31. 12. 2033, takže se tahle pojistka prakticky neuplatní.
 - Náhlé výluky „ode dneška" v datech nejsou (jen plánované v CIS).
 - Letní/zimní čas: časy jsou nominální minuty, posun hodin kolem 2–3 h neověřen.
 - Odkazy na dpkv.cz se mohou změnit s novým JŘ.
