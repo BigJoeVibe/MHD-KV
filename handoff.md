@@ -86,7 +86,17 @@ Backup data source, longer retries inside one run, changes to the app or its ban
 ---
 
 ## RESULT (executor fills in)
-- **Commits:**
-- **Tests (run_tests, verify_network, CI):**
+- **Commits:** `ecd513f` (docs: handoff, incl. the manager's STATUS/TASK), `114356a` (fix: tolerate short outages of
+  the timetable source), plus this docs commit. No version bump, no tag. `update-data` not triggered.
+- **Tests (run_tests, verify_network, CI):** run_tests 6/6, verify_network 19/19, CI `test` #5 green on `114356a`,
+  Pages deployed. The outage path is tested with a stubbed curl only; it has not run on GitHub yet.
 - **Own decisions / deviations:**
+  - The age rule follows the app exactly (`lastChecked || updatedAt`): a present but invalid `lastChecked` does not fall
+    back to `updatedAt`.
+  - "Date from which an outage fails" is the earlier of: last check + 4 days, data expiry + 1 day.
+  - The success-run test replaces `verify_network.js` with an empty script (it needs a full-size network).
 - **Suggestions (not implemented):**
+  - `--retry-max-time 540` does not fully protect the 15-minute step timeout: it only stops new retries, and an attempt
+    started just before the limit may run another 540 s (about 18 min in the worst case; curl docs). `--max-time 270`
+    with the same `--retry-max-time 540` would cap it at about 13.5 min, if 270 s is enough for the ~90 MB download.
+  - `docs/DATA_SOURCES.md` could describe the outage rule (manager's file).
